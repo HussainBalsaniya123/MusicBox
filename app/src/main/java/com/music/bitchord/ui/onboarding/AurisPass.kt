@@ -212,13 +212,13 @@ private fun PassStub(name: () -> String) {
         PassMatrix(seed = serial, modifier = Modifier.size(56.dp))
         Spacer(Modifier.weight(1f))
         Text(
-            text = "auris.app",
+            text = "MusicBox",
             color = Color.White.copy(alpha = 0.78f),
             fontSize = 8.sp,
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text = "auris.app/pass",
+            text = "Galaxy Pass",
             color = Color.White.copy(alpha = 0.38f),
             fontSize = 6.sp,
             letterSpacing = 0.04.em,

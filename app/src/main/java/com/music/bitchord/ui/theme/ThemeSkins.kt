@@ -2,6 +2,7 @@ package com.music.bitchord.ui.theme
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -19,6 +20,9 @@ internal class SkinPalette(
     val onSurfaceVariant: Color,
     val sky: List<Color>,
     val glow: Color,
+    val light: Boolean = false,
+    /** How far down the window the sky reaches; 1 makes the whole page a gradient. */
+    val skyFraction: Float = 0.55f,
 )
 
 private val Sonara = SkinPalette(
@@ -76,6 +80,69 @@ private val Space = SkinPalette(
     glow = Color(0xFFFF9F43),
 )
 
+private val Midnight = SkinPalette(
+    background = Color(0xFF0A0920),
+    surface = Color(0xFF13123A),
+    surfaceVariant = Color(0xFF1E1C4D),
+    outline = Color(0xFF2E2B66),
+    accent = Color(0xFFB69CFF),
+    onSurfaceVariant = Color(0xFFA19FCB),
+    sky = listOf(Color(0xFF3B2A8F), Color(0xFF221C5E), Color(0xFF0A0920)),
+    glow = Color(0xFF8A5CFF),
+    skyFraction = 1f,
+)
+
+private val Ember = SkinPalette(
+    background = Color(0xFF140707),
+    surface = Color(0xFF210D0B),
+    surfaceVariant = Color(0xFF331612),
+    outline = Color(0xFF4A231C),
+    accent = Color(0xFFFFA24C),
+    onSurfaceVariant = Color(0xFFC9A398),
+    sky = listOf(Color(0xFF8C2A1C), Color(0xFF4A1410), Color(0xFF140707)),
+    glow = Color(0xFFFF7A2E),
+    skyFraction = 1f,
+)
+
+private val Sunrise = SkinPalette(
+    background = Color(0xFFFFF6F0),
+    surface = Color(0xFFFFEFE6),
+    surfaceVariant = Color(0xFFFCE3D8),
+    outline = Color(0xFFF2CDBF),
+    accent = Color(0xFFE2557A),
+    onSurfaceVariant = Color(0xFF7A5A55),
+    sky = listOf(Color(0xFFFFC2A1), Color(0xFFFFD9CC), Color(0xFFFFF6F0)),
+    glow = Color(0xFFFF8FA3),
+    light = true,
+    skyFraction = 1f,
+)
+
+private val Ocean = SkinPalette(
+    background = Color(0xFFF2FBFB),
+    surface = Color(0xFFE8F6F7),
+    surfaceVariant = Color(0xFFD9EEF1),
+    outline = Color(0xFFBFDDE3),
+    accent = Color(0xFF0E8FA8),
+    onSurfaceVariant = Color(0xFF4F6D74),
+    sky = listOf(Color(0xFF9FD8F5), Color(0xFFC6F0E4), Color(0xFFF2FBFB)),
+    glow = Color(0xFF5FE0C8),
+    light = true,
+    skyFraction = 1f,
+)
+
+private val Lavender = SkinPalette(
+    background = Color(0xFFFAF6FF),
+    surface = Color(0xFFF3ECFD),
+    surfaceVariant = Color(0xFFE9DFFA),
+    outline = Color(0xFFD7C9F0),
+    accent = Color(0xFF7B4FD6),
+    onSurfaceVariant = Color(0xFF66597D),
+    sky = listOf(Color(0xFFD3BFFF), Color(0xFFF6D3EC), Color(0xFFFAF6FF)),
+    glow = Color(0xFFE59BD8),
+    light = true,
+    skyFraction = 1f,
+)
+
 internal fun AppSkin.palette(): SkinPalette? = when (this) {
     AppSkin.DARK -> null
     AppSkin.SONARA -> Sonara
@@ -83,14 +150,37 @@ internal fun AppSkin.palette(): SkinPalette? = when (this) {
     AppSkin.DOOM -> Doom
     AppSkin.WINTER -> Winter
     AppSkin.SPACE -> Space
+    AppSkin.MIDNIGHT -> Midnight
+    AppSkin.EMBER -> Ember
+    AppSkin.SUNRISE -> Sunrise
+    AppSkin.OCEAN -> Ocean
+    AppSkin.LAVENDER -> Lavender
 }
+
+/** Whether the skin paints dark content on a light page; null for the plain theme. */
+fun AppSkin.isLight(): Boolean? = palette()?.light
 
 /** A swatch for the picker: the skin's sky over its background. */
 fun AppSkin.previewColors(): List<Color> =
     palette()?.let { listOf(it.sky.first(), it.accent, it.background) }
         ?: listOf(Color(0xFF1C1C1E), Color.White, Color.Black)
 
-internal fun SkinPalette.colorScheme(): ColorScheme = darkColorScheme(
+internal fun SkinPalette.colorScheme(): ColorScheme = if (light) {
+    lightColorScheme(
+        primary = Color.Black,
+        onPrimary = Color.White,
+        secondary = accent,
+        onSecondary = Color.White,
+        tertiary = glow,
+        background = background,
+        onBackground = Color.Black,
+        surface = surface,
+        onSurface = Color.Black,
+        surfaceVariant = surfaceVariant,
+        onSurfaceVariant = onSurfaceVariant,
+        outline = outline,
+    )
+} else darkColorScheme(
     primary = Color.White,
     onPrimary = Color.Black,
     secondary = accent,
@@ -113,7 +203,7 @@ fun DrawScope.drawSkinSky(skin: AppSkin) {
     val p = skin.palette() ?: return
     val w = size.width
     val h = size.height
-    val skyHeight = max(h * 0.55f, 1f)
+    val skyHeight = max(h * p.skyFraction, 1f)
     drawRect(
         brush = Brush.verticalGradient(p.sky, startY = 0f, endY = skyHeight),
         size = size.copy(height = skyHeight),

@@ -1761,4 +1761,5 @@
     <string name="player_backdrop_overlay_help">Lays a dark or bright wash over the blurred backdrop so the buttons stay readable. Off shows the blur as it is.</string>
     <string name="scrobbling_footer">Отправляйте свои прослушивания в ListenBrainz.</string>
     <string name="scrobbling_paused_footer">ListenBrainz приостановлен для этого релиза и вернётся позже. Существующие подключения остаются сохранёнными.</string>
+    <string name="theme_style">Theme style</string>
 </resources>

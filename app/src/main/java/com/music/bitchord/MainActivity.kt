@@ -204,8 +204,8 @@ import com.music.bitchord.ui.components.SingSheet
 import com.music.bitchord.ui.components.cancelArtworkFlight
 import com.music.bitchord.data.settings.LibrarySort
 import com.music.bitchord.data.settings.ThemeMode
-import com.music.bitchord.data.settings.AppSkin
 import com.music.bitchord.ui.theme.drawSkinSky
+import com.music.bitchord.ui.theme.isLight
 import com.music.bitchord.ui.components.LaunchScreenOverlay
 import com.music.bitchord.ui.components.AccountMenu
 import com.music.bitchord.ui.components.SpotifyImportAlert
@@ -546,7 +546,7 @@ class MainActivity : AppCompatActivity() {
             // [com.music.bitchord.ui.theme.HideStatusBar]. The activity's
             // window is never touched, so nothing outside the player re-lays
             // out when the bar comes and goes.
-            val darkTheme = skin != AppSkin.DARK || when (theme) {
+            val darkTheme = skin.isLight()?.not() ?: when (theme) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true

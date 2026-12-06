@@ -185,6 +185,11 @@ enum class AppSkin(val label: String, val tagline: String) {
     DOOM("Doom", "cold steel"),
     WINTER("Winter", "a live aurora"),
     SPACE("Space", "a ray-traced black hole"),
+    MIDNIGHT("Midnight", "indigo to violet"),
+    EMBER("Ember", "crimson to amber"),
+    SUNRISE("Sunrise", "light peach to rose"),
+    OCEAN("Ocean", "light sky to mint"),
+    LAVENDER("Lavender", "light lilac to blush"),
 }
 
 /**

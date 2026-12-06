@@ -402,6 +402,17 @@ fun SettingsScreen(
         if (search.foundNothing) {
             MessageState(stringResource(R.string.settings_search_empty, searchQuery))
         }
+        if (searchQuery.isBlank() && openCategory == null) {
+            Text(
+                text = "MusicBox v1 · Built by Hussain Balsaniya",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 20.dp, bottom = 28.dp),
+            )
+        }
     }
 
     SettingsDialogs(

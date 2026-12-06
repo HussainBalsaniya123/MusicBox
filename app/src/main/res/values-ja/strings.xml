@@ -1707,4 +1707,5 @@
     <string name="player_backdrop_overlay_help">Lays a dark or bright wash over the blurred backdrop so the buttons stay readable. Off shows the blur as it is.</string>
     <string name="scrobbling_footer">再生した曲をListenBrainzにスクロブルします。</string>
     <string name="scrobbling_paused_footer">ListenBrainzは今回のリリースでは一時停止しており、後日再開されます。既存の連携は保存されたままです。</string>
+    <string name="theme_style">Theme style</string>
 </resources>

@@ -1729,4 +1729,5 @@
     <string name="player_backdrop_overlay_help">Lays a dark or bright wash over the blurred backdrop so the buttons stay readable. Off shows the blur as it is.</string>
     <string name="scrobbling_footer">Scrobble deine Wiedergaben zu ListenBrainz.</string>
     <string name="scrobbling_paused_footer">ListenBrainz ist für diese Version pausiert und kehrt später zurück. Bestehende Verbindungen bleiben gespeichert.</string>
+    <string name="theme_style">Theme style</string>
 </resources>
