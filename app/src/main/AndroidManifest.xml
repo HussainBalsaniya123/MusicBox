@@ -26,6 +26,14 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <!--
+      Lets bit-perfect mode ask Android 14's mixer to pass the app's own format
+      through to the device untouched (setPreferredMixerAttributes). Normal
+      permission, granted at install; without it the request is simply refused
+      and the pipeline readout says so.
+    -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <!--
       In-app updates: handing a downloaded APK to the system installer. The
       per-app "install unknown apps" switch is still the user's to flip; this
       only lets the request reach the installer.
@@ -104,11 +112,63 @@
           uiMode is deliberately *not* in the list: a day/night change should
           still recreate the Activity so the theme is rebuilt from resources.
         -->
+        <!--
+          Resize rather than pan. The search field sits at the bottom of the
+          folding nav bar and lifts itself with imePadding; with the default
+          adjustUnspecified the window is panned to reveal that field as well,
+          so the two offsets stacked and the pill landed around the middle of
+          the screen. adjustResize leaves the offset to the inset, which is the
+          one the bar is already written against.
+        -->
+        <!--
+          The extension verification page. Opened by the extension host when a
+          gateway asks for a captcha; it hosts the WebView that receives the
+          grant callback, which is why it lives in this app and not in the
+          system browser — the challenge cookies have to come back to us.
+        -->
+        <activity
+            android:name=".data.sources.mornye.SflxVerifyActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BitChord.Verify">
+            <!--
+              The grant callback. The verification page ends by redirecting to
+              `mornye://session-grant?grant=…&state=…`, and when it does that
+              inside a browser rather than inside this app's WebView the system
+              is the one that routes it. Without this filter the link went
+              nowhere ("open in app" offered nothing), the grant was lost, and
+              the extension kept saying it needed verification.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mornye" android:host="session-grant" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          The restart trampoline (see util/AppRelaunch). Its own process so it
+          can kill the main one and still be in the foreground to start the
+          launcher, which Android 14+ requires; translucent so nothing shows.
+        -->
+        <activity
+            android:name=".util.RelaunchActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:process=":relaunch"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.BitChord">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -206,6 +266,17 @@
                     android:scheme="https"
                     android:host="bitchord.kushagrasingh.in"
                     android:pathPattern="/invite/......" />
+                <!-- Before Android 12, pathPattern is case-sensitive and has no
+                     character classes, so the capitalisations a link is
+                     actually written in are listed one by one. A wildcard
+                     segment would also take the site's other six-letter pages. -->
+                <data android:pathPattern="/INVITE/......" />
+                <data android:pathPattern="/Invite/......" />
+                <!-- Any capitalisation of /invite/, as the parser accepts.
+                     Android 12+; older versions ignore it and keep the lines above. -->
+                <data
+                    android:pathAdvancedPattern="/[iI][nN][vV][iI][tT][eE]/[A-Za-z0-9]{6}"
+                    tools:targetApi="31" />
             </intent-filter>
 
             <!-- Custom scheme for Listen Together invites on custom server deployments. -->
@@ -306,10 +377,38 @@
                 android:resource="@xml/widget_media_pill" />
         </receiver>
 
+        <!-- Quick Settings tile: play or pause the last queue. See PlaybackTile. -->
+        <service
+            android:name=".widget.PlaybackTile"
+            android:exported="true"
+            android:icon="@drawable/ic_notification_logo"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- The transport buttons. Reached only by this app's own PendingIntents. -->
         <receiver
             android:name=".widget.MediaWidgetActions"
             android:exported="false" />
+
+        <!--
+          WorkManager comes up on first use instead of at every launch, since the
+          one thing using it is a setting that is off by default. The app answers
+          for its configuration: see BitChordApplication.workManagerConfiguration.
+        -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
 
         <!--
           Hands the Replay poster to whichever app the user picks to send it

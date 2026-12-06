@@ -9,6 +9,7 @@ import com.music.bitchord.data.model.ArtistRef
 import com.music.bitchord.data.model.completeArtistCredits
 import com.music.bitchord.data.model.BrowseItem
 import com.music.bitchord.data.model.BrowseType
+import com.music.bitchord.data.model.GenAiDisclosure
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.LibraryState
 import com.music.bitchord.data.model.LikeStatus
@@ -137,6 +138,25 @@ object InnertubeParser {
                 query.takeIf { it.isNotBlank() }
             }
             .distinct()
+
+    /**
+     * The songs, artists and albums a `music/get_search_suggestions` response
+     * lists under its query strings — YouTube Music's own live cards for a
+     * half-typed query. Asked signed in, YouTube ranks them by what the
+     * account listens to, and the call is not filed in the account's search
+     * history the way a `search` is. Music videos are left out, as on the
+     * All tab.
+     */
+    fun parseSearchSuggestionEntities(response: JsonObject): List<SearchResult> =
+        parseSearchPage(response).rows
+
+    /**
+     * Every card on a page of two-row items, wherever it sits: a carousel on
+     * Home, or the grid of a "More" page such as Mixed for you. For a caller
+     * that wants the cards and not the shelves they came in.
+     */
+    fun parseTwoRowItemsDeep(root: JsonElement): List<ShelfItem> =
+        collectRenderers(root, "musicTwoRowItemRenderer").mapNotNull(::parseTwoRowItem)
 
     /** Depth-first collection of a named renderer, preserving document order. */
     private fun collectRenderers(root: JsonElement, name: String): List<JsonObject> {
@@ -475,7 +495,7 @@ object InnertubeParser {
      * that carries a videoId. Layout-agnostic, so it survives the differences
      * between playlist, album, library and history pages.
      */
-    fun collectSongsDeep(root: JsonElement): List<Song> {
+    fun collectSongsDeep(root: JsonElement, show: String? = null): List<Song> {
         val out = LinkedHashMap<String, Song>()
         // A release's own rows are credited by its header, not one by one.
         val pageCredit = pageCredit(root)
@@ -486,6 +506,13 @@ object InnertubeParser {
                         parseResponsiveListItem(renderer as? JsonObject, pageCredit)
                             ?.let { out[it.videoId] = it }
                     }
+                    // A podcast page's episodes are a different renderer
+                    // altogether, and they don't name their own show — the
+                    // page header does, once. See [podcastShow].
+                    node["musicMultiRowListItemRenderer"]?.let { renderer ->
+                        parseMultiRowListItem(renderer as? JsonObject, show)
+                            ?.let { out[it.videoId] = it }
+                    }
                     node.values.forEach(::walk)
                 }
                 is JsonArray -> node.forEach(::walk)
@@ -494,6 +521,73 @@ object InnertubeParser {
         }
         walk(root)
         return out.values.toList()
+    }
+
+    /**
+     * The show a podcast page lists episodes for, off its own header — or null
+     * on a page that lists no episodes.
+     *
+     * A show names itself once, at the top of its first response. Its episode
+     * rows never repeat it and a continuation has no header at all, so
+     * whoever pages through a show carries this from the first page to
+     * [collectSongsDeep] on every page after.
+     */
+    fun podcastShow(root: JsonElement): String? {
+        if (collectRenderers(root, "musicMultiRowListItemRenderer").isEmpty()) return null
+        return parseBrowseHeader(root)?.title
+    }
+
+    /** One podcast episode row: a show's episode, credited to the show. */
+    private fun parseMultiRowListItem(renderer: JsonObject?, show: String?): Song? {
+        if (renderer == null) return null
+        val videoId = renderer.o("onTap").o("watchEndpoint").s("videoId")
+            ?: renderer.o("overlay")
+                .o("musicItemThumbnailOverlayRenderer").o("content")
+                .o("musicPlayButtonRenderer").o("playNavigationEndpoint")
+                .o("watchEndpoint").s("videoId")
+            ?: return null
+        val title = renderer.o("title").runs()
+        if (title.isBlank()) return null
+        return Song(
+            videoId = videoId,
+            title = title,
+            artist = renderer.o("secondTitle").runs().takeIf { it.isNotBlank() }
+                ?: show
+                ?: "Unknown artist",
+            thumbnailUrl = renderer.o("thumbnail").o("musicThumbnailRenderer")
+                .o("thumbnail").a("thumbnails").best(),
+            durationText = episodeRuntime(
+                renderer.o("playbackProgress").o("musicPlaybackProgressRenderer")
+                    .o("durationText").runs(),
+            ),
+            isExplicit = false,
+        )
+    }
+
+    /**
+     * A podcast row's runtime, which arrives as words ("42 min") rather than
+     * as the digits a track row carries.
+     */
+    private fun episodeRuntime(text: String): String? {
+        if (text.isBlank()) return null
+        var seconds = 0L
+        EPISODE_RUNTIME.findAll(text).forEach { part ->
+            val count = part.groupValues[1].toLongOrNull() ?: return@forEach
+            seconds += when (part.groupValues[2].lowercase(Locale.ROOT).first()) {
+                'h' -> count * 3_600
+                'm' -> count * 60
+                else -> count
+            }
+        }
+        if (seconds == 0L) return null
+        val hours = seconds / 3_600
+        val minutes = seconds % 3_600 / 60
+        val secs = seconds % 60
+        return if (hours > 0) {
+            String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, secs)
+        } else {
+            String.format(Locale.ROOT, "%d:%02d", minutes, secs)
+        }
     }
 
     /** A playlist page's own tracks, the ones YouTube suggests adding, and the token for the rest. */
@@ -522,12 +616,32 @@ object InnertubeParser {
      * songs the user added. Returns null off a page with nothing
      * playlist-shaped in scope (an album, say), so callers fall back to the
      * generic walk.
+     *
+     * [byEntry] keeps one row per playlist entry (its `playlistSetVideoId`)
+     * rather than per recording, so a song added twice comes back twice: a
+     * reorder has to name every entry.
      */
-    fun parsePlaylistShelf(root: JsonElement): PlaylistShelfPage? {
+    fun parsePlaylistShelf(root: JsonElement, byEntry: Boolean = false): PlaylistShelfPage? {
+        // A later page of the playlist's own rows can also come appended by an
+        // action, with no `continuationContents` at all: the shape a long
+        // playlist's second page now has. Read as nothing, a reorder saw only
+        // the first 100 rows (#947).
+        val appended = root.a("onResponseReceivedActions")?.firstNotNullOfOrNull { it.o("appendContinuationItemsAction") }
         val scope: JsonElement = root.o("continuationContents")
+            ?: appended
             ?: root.o("contents").o("twoColumnBrowseResultsRenderer").o("secondaryContents")
             ?: return null
-        val playlistScope = scope.o("musicPlaylistShelfContinuation")
+        // An appended page's own rows are its direct items: a "Suggestions"
+        // shelf nested among them is read below as suggestions, not as rows.
+        val playlistScope: JsonElement? = scope.o("musicPlaylistShelfContinuation")
+            ?: appended?.takeIf { scope === it }?.let { action ->
+                JsonArray(action.a("continuationItems").orEmpty().filterNot { it.o("musicShelfRenderer") != null })
+                    // Only track rows and the next-page token: anything else (a
+                    // podcast episode) is left to the general reading.
+                    .takeIf { items ->
+                        items.all { it.o("musicResponsiveListItemRenderer") != null || it.o("continuationItemRenderer") != null }
+                    }
+            }
             ?: collectRenderers(scope, "musicPlaylistShelfRenderer").firstOrNull()
         val suggestionShelves = collectRenderers(scope, "musicShelfRenderer")
             .filter { it.o("title").runs() == "Suggestions" }
@@ -537,7 +651,7 @@ object InnertubeParser {
         val songs = playlistScope?.let { playlist ->
             collectRenderers(playlist, "musicResponsiveListItemRenderer")
                 .mapNotNull { parseResponsiveListItem(it, pageCredit) }
-                .distinctBy { it.videoId }
+                .distinctBy { if (byEntry) it.setVideoId ?: it.videoId else it.videoId }
         }.orEmpty()
         val knownSongs = songs.mapTo(HashSet()) { it.videoId }
         val suggested = suggestionShelves
@@ -549,12 +663,45 @@ object InnertubeParser {
         // batch rather than paging it (see its "Refresh" button, wired to a
         // `reloadContinuationData` token). Only the playlist shelf's own
         // continuation means more real tracks.
-        val token = playlistScope?.let { playlist ->
-            collectRenderers(playlist, "continuationItemRenderer").firstOrNull()
-                .o("continuationEndpoint").o("continuationCommand").s("token")
-                ?: collectRenderers(playlist, "nextContinuationData").firstOrNull().s("continuation")
-        }
+        val token = playlistScope?.let { continuationToken(it) }
         return PlaylistShelfPage(songs, suggested, token)
+    }
+
+    /**
+     * A playlist continuation page, read from its own item list, or null when
+     * the response isn't in that shape and needs the general walk.
+     *
+     * Later pages of a playlist come back as
+     * `onResponseReceivedActions → appendContinuationItemsAction →
+     * continuationItems`: about a hundred track rows and, last, the
+     * `continuationItemRenderer` for the next page. That is all there is.
+     * A continuation has no header, no library state and no description, so
+     * the general first-page reading ([parsePlaylistShelf] failing over to
+     * [collectSongsDeep], [continuationToken], [parseBrowseHeader],
+     * [parseLibraryState], [parseDescription]) walked the whole ~1 MB tree about
+     * a dozen times per page to find nothing on most of those walks. It cost
+     * about 16 ms a page on a warm desktop JVM, several times that on a phone,
+     * and it sits between one request and the next.
+     *
+     * Strict on purpose: any item that isn't a track row or the continuation
+     * renderer (a podcast episode, a "Suggestions" shelf) returns null, so
+     * those pages keep the reading that knows about them.
+     */
+    fun parsePlaylistContinuation(root: JsonElement): PlaylistShelfPage? {
+        val items = root.a("onResponseReceivedActions")
+            ?.firstNotNullOfOrNull { it.o("appendContinuationItemsAction").a("continuationItems") }
+            ?: return null
+        val out = LinkedHashMap<String, Song>()
+        var token: String? = null
+        for (item in items) {
+            val row = item.o("musicResponsiveListItemRenderer")
+            when {
+                row != null -> parseResponsiveListItem(row, NO_CREDIT)?.let { out[it.videoId] = it }
+                item.o("continuationItemRenderer") != null -> token = token ?: continuationToken(item)
+                else -> return null
+            }
+        }
+        return PlaylistShelfPage(out.values.toList(), emptyList(), token)
     }
 
     /** One page of saved library cards, plus the token for the next page. */
@@ -587,12 +734,29 @@ object InnertubeParser {
 
     /**
      * Token for the next page of a paged response, or null once it has run out.
+     *
+     * Two token formats are in circulation. The older one:
+     *   continuationItemRenderer → continuationEndpoint → continuationCommand → token
+     *
+     * The newer one, where YouTube wraps the command in a commandExecutorCommand
+     * alongside a playlist-voting popup command:
+     *   continuationItemRenderer → continuationEndpoint → commandExecutorCommand
+     *     → commands[n] → continuationCommand → token
+     *
      * Both the modern `continuationItemRenderer` and the older `continuations`
-     * array are in circulation, sometimes within the same account.
+     * array are also in circulation at the same time.
+     *
+     * Only the first renderer's endpoint is read, at exactly those two depths.
+     * A page with several shelves can carry several renderers, and a token
+     * found anywhere deeper may page a different shelf than the one asked for.
      */
     fun continuationToken(root: JsonElement): String? {
-        collectRenderers(root, "continuationItemRenderer").firstOrNull()
-            .o("continuationEndpoint").o("continuationCommand").s("token")
+        val endpoint = collectRenderers(root, "continuationItemRenderer").firstOrNull()
+            .o("continuationEndpoint")
+        (endpoint.o("continuationCommand")
+            ?: endpoint.o("commandExecutorCommand").a("commands")
+                ?.firstNotNullOfOrNull { it.o("continuationCommand") })
+            .s("token")
             ?.let { return it }
         return collectRenderers(root, "nextContinuationData").firstOrNull().s("continuation")
     }
@@ -614,6 +778,8 @@ object InnertubeParser {
                 .o("musicPlayButtonRenderer").o("playNavigationEndpoint")
                 .o("watchEndpoint").s("videoId")
             ?: return null
+
+        if (renderer.isPrivateUpload()) UploadedTracks.mark(videoId)
 
         val columns = renderer.a("flexColumns").orEmpty()
         val title = columns.getOrNull(0)
@@ -686,8 +852,26 @@ object InnertubeParser {
             // art where a catalogue track has square album cover art.
             isVideo = rowType == "video" || thumbnails.isNotSquare(),
             isExplicit = renderer.hasExplicitBadge(),
+            genAi = renderer.detectGenAi(),
+            // Only a History row's menu carries one; see [historyRemovalToken].
+            feedbackToken = historyRemovalToken(renderer),
         )
     }
+
+    /**
+     * The "Remove from history" feedback token on a History row's menu, or
+     * null. The same plain menu items also carry other feedback actions —
+     * "Don't recommend this", for one — so only the item wearing the DELETE
+     * icon is taken; sending another item's token would quietly do something
+     * else to the account.
+     */
+    private fun historyRemovalToken(renderer: JsonObject): String? =
+        renderer.o("menu").o("menuRenderer").a("items")
+            ?.firstNotNullOfOrNull { item ->
+                val service = item.o("menuServiceItemRenderer") ?: return@firstNotNullOfOrNull null
+                if (service.o("icon").s("iconType") != "DELETE") return@firstNotNullOfOrNull null
+                service.o("serviceEndpoint").o("feedbackEndpoint").s("feedbackToken")
+            }
 
     /**
      * The promoted result at the top of an unfiltered search is a
@@ -729,6 +913,7 @@ object InnertubeParser {
             albumName = credits.albumName,
             isVideo = rowType == "video" || thumbnails.isNotSquare(),
             isExplicit = renderer["subtitleBadges"].hasExplicitBadge(),
+            genAi = renderer.detectGenAi(),
         )
     }
 
@@ -831,6 +1016,9 @@ object InnertubeParser {
         val albumId: String? = null,
         val albumName: String? = null,
     )
+
+    /** What a page with no header credits its rows with: nothing. See [pageCredit]. */
+    private val NO_CREDIT = Credits()
 
     /**
      * The artist and album a run list links out to, and every credited artist.
@@ -1430,6 +1618,41 @@ object InnertubeParser {
             }
         }
 
+    /**
+     * The Gen AI disclosure, where a row or player action carries one.
+     *
+     * YouTube does not publish a stable catalogue field for this yet. The
+     * marker is text on an action or badge — "Made with AI", "Fully Gen AI",
+     * "Partly Gen AI", or the player's longer "altered or fully generated
+     * using AI" — so only those explicit phrases count. Anything less is
+     * NONE, because guessing from a name or genre would label real artists.
+     */
+    private fun JsonElement?.detectGenAi(): GenAiDisclosure {
+        val text = buildString {
+            fun walk(value: JsonElement?) {
+                when (value) {
+                    is JsonPrimitive -> value.contentOrNull?.let { append(' ').append(it) }
+                    is JsonArray -> value.forEach(::walk)
+                    is JsonObject -> value.values.forEach(::walk)
+                    else -> Unit
+                }
+            }
+            walk(this@detectGenAi)
+        }.lowercase(Locale.ROOT)
+
+        return when {
+            "fully gen ai" in text ||
+                "fully generated" in text ||
+                "altered or fully generated using ai" in text -> GenAiDisclosure.FULLY
+            "partly gen ai" in text || "partly generated" in text -> GenAiDisclosure.PARTLY
+            "made with ai" in text || "generated using ai" in text -> GenAiDisclosure.UNKNOWN
+            else -> GenAiDisclosure.NONE
+        }
+    }
+
+    /** Words in a podcast row's runtime: "42 min", "1 hr 5 min". */
+    private val EPISODE_RUNTIME = Regex("(\\d+)\\s*(h|hr|m|min|s|sec)", RegexOption.IGNORE_CASE)
+
     private val DURATION = Regex("""\d+:\d{2}""")
     private val YEAR = Regex("""\d{4}""")
     /**
@@ -1486,6 +1709,18 @@ private fun JsonElement?.findString(key: String): String? = when (this) {
     is JsonArray -> firstNotNullOfOrNull { it.findString(key) }
     else -> null
 }
+
+/** Whether [key] appears as an object key anywhere in the subtree. */
+private fun JsonElement?.hasKey(key: String): Boolean = when (this) {
+    is JsonObject -> containsKey(key) || values.any { it.hasKey(key) }
+    is JsonArray -> any { it.hasKey(key) }
+    else -> false
+}
+
+/** Whether a track row is one of the signed-in user's own uploads. */
+private fun JsonObject.isPrivateUpload(): Boolean =
+    hasKey("musicDeletePrivatelyOwnedEntityCommand") ||
+        findString("musicVideoType")?.contains("PRIVATELY_OWNED", ignoreCase = true) == true
 
 private fun JsonElement?.runs(): String =
     this.a("runs")?.joinToString("") { it.s("text").orEmpty() }.orEmpty()

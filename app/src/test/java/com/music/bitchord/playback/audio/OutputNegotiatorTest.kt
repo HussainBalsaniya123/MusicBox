@@ -13,8 +13,8 @@ package com.music.bitchord.playback.audio
 import android.media.AudioFormat
 import com.music.bitchord.data.settings.OutputPcmMode
 import com.music.bitchord.playback.AudioRouting
-import com.music.bitchord.playback.audio.usb.DirectUsbProbeResult
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -70,22 +70,27 @@ class OutputNegotiatorTest {
     }
 
     @Test
-    fun bluetoothNegotiatesFloatOnlyWhenAdvertised() {
-        val btWithFloat = OutputNegotiator.negotiate(
+    fun bluetoothOpensFloatEvenWhenDeviceAdvertisesOnlyPcm16() {
+        // A2DP devices advertise PCM16 because the codec encoder sits behind
+        // AudioFlinger; the AudioTrack can still take float, so the source's
+        // 24-bit samples are not quantized by the app before the codec.
+        val btPcm16Only = OutputNegotiator.negotiate(
             source = flac96kHz24BitSource,
             decoderName = "c2.android.flac.decoder",
             sampleRateHz = 96000,
             channelCount = 2,
             routeKind = AudioRouting.Kind.BLUETOOTH,
             deviceName = "Sony WH-1000XM4 (LDAC)",
-            advertisedEncodings = listOf(AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_FLOAT),
+            advertisedEncodings = listOf(AudioFormat.ENCODING_PCM_16BIT),
             advertisedSampleRates = listOf(44100, 48000, 96000),
             requestedMode = OutputPcmMode.FLOAT_32,
         )
-        assertEquals(PcmEncoding.PCM_FLOAT, btWithFloat.output.encoding)
-        assertEquals(FallbackReason.NONE, btWithFloat.output.fallbackReason)
+        assertEquals(PcmEncoding.PCM_FLOAT, btPcm16Only.output.encoding)
+        assertEquals(FallbackReason.NONE, btPcm16Only.output.fallbackReason)
 
-        val btPcm16Only = OutputNegotiator.negotiate(
+        // The sink is the real gate: when its delegate cannot open float, the
+        // negotiator says so instead of blaming the device's descriptors.
+        val sinkCapped = OutputNegotiator.negotiate(
             source = flac96kHz24BitSource,
             decoderName = "c2.android.flac.decoder",
             sampleRateHz = 96000,
@@ -95,68 +100,39 @@ class OutputNegotiatorTest {
             advertisedEncodings = listOf(AudioFormat.ENCODING_PCM_16BIT),
             advertisedSampleRates = listOf(44100, 48000),
             requestedMode = OutputPcmMode.FLOAT_32,
+            delegateSupportsFloat = false,
         )
-        assertEquals(PcmEncoding.PCM_16BIT, btPcm16Only.output.encoding)
-        assertEquals(FallbackReason.ROUTE_LIMITATION, btPcm16Only.output.fallbackReason)
+        assertEquals(PcmEncoding.PCM_16BIT, sinkCapped.output.encoding)
+        assertEquals(FallbackReason.ROUTE_LIMITATION, sinkCapped.output.fallbackReason)
+        assertTrue(sinkCapped.output.fallbackDetail!!.contains("could not open float"))
     }
 
     @Test
-    fun usbPcm16DacProvidesAuthoritativeDiagnosticFallbackReason() {
-        val portronicsProbe = DirectUsbProbeResult(
-            isViable = false,
-            productName = "Portronics iKonnect C Pro",
-            vendorId = 0x001F,
-            productId = 0x0B21,
-            uacVersion = 1,
-            hasPermission = false,
-            endpointOutAddress = 3,
-            maxPacketSize = 384,
-            altSettingCount = 1,
-            isInterfaceClaimed = false,
-            supportedBitDepths = listOf(16, 24, 32),
-            maxCalculatedSampleRate = 96000,
-            diagnosticReason = "Direct USB requires USB host permission for 'Portronics iKonnect C Pro' (managed by Android ALSA driver)",
-        )
-
+    fun usbPcm16DacFallsBackWithRouteLimitation() {
         val result = OutputNegotiator.negotiate(
             source = flac96kHz24BitSource,
             decoderName = "c2.android.flac.decoder",
             sampleRateHz = 96000,
             channelCount = 2,
             routeKind = AudioRouting.Kind.USB,
-            deviceName = "Portronics iKonnect C Pro",
+            deviceName = "USB DAC",
             advertisedEncodings = listOf(AudioFormat.ENCODING_PCM_16BIT),
             advertisedSampleRates = listOf(8000, 48000),
             requestedMode = OutputPcmMode.FLOAT_32,
-            directUsbProbe = portronicsProbe,
+            delegateSupportsFloat = false,
             knownSystemMixerRateHz = 48000,
         )
 
         assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
         assertEquals(PcmEncoding.PCM_16BIT, result.output.encoding)
-        assertEquals(FallbackReason.DIRECT_USB_UNAVAILABLE, result.output.fallbackReason)
-        assertEquals(portronicsProbe.diagnosticReason, result.output.fallbackDetail)
+        assertEquals(FallbackReason.ROUTE_LIMITATION, result.output.fallbackReason)
+        assertEquals("USB output could not open a float AudioTrack", result.output.fallbackDetail)
         assertFalse(result.isSampleRatePreserved)
     }
 
     @Test
-    fun viableDirectUsbUsesDirectUsbTransportAndFloatEncoding() {
-        val uac2Probe = DirectUsbProbeResult(
-            isViable = true,
-            productName = "HiFi UAC2 DAC",
-            vendorId = 0x1234,
-            productId = 0x5678,
-            uacVersion = 2,
-            hasPermission = true,
-            endpointOutAddress = 1,
-            maxPacketSize = 1024,
-            altSettingCount = 2,
-            isInterfaceClaimed = true,
-            supportedBitDepths = listOf(16, 24, 32),
-            maxCalculatedSampleRate = 192000,
-            diagnosticReason = "UAC2 device ready for direct userspace transfer",
-        )
-
+    fun negotiationNeverClaimsDirectUsbOnItsOwn() {
+        // Only the exclusive session, once open, may report DIRECT_USB.
         val result = OutputNegotiator.negotiate(
             source = flac96kHz24BitSource,
             decoderName = "c2.android.flac.decoder",
@@ -167,12 +143,9 @@ class OutputNegotiatorTest {
             advertisedEncodings = listOf(AudioFormat.ENCODING_PCM_16BIT),
             advertisedSampleRates = listOf(48000),
             requestedMode = OutputPcmMode.FLOAT_32,
-            directUsbProbe = uac2Probe,
         )
 
-        assertEquals(TransportType.DIRECT_USB, result.output.transport)
-        assertEquals(PcmEncoding.PCM_FLOAT, result.output.encoding)
-        assertEquals(FallbackReason.NONE, result.output.fallbackReason)
+        assertNotEquals(TransportType.DIRECT_USB, result.output.transport)
     }
 
     @Test
@@ -249,6 +222,7 @@ class OutputNegotiatorTest {
             advertisedEncodings = listOf(AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_24BIT_PACKED),
             advertisedSampleRates = listOf(96000),
             requestedMode = OutputPcmMode.FLOAT_32,
+            delegateSupportsFloat = false,
         )
 
         assertEquals(TransportType.AUDIO_TRACK, result.output.transport)

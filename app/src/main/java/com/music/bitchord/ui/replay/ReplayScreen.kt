@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -57,6 +58,7 @@ import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ReplayPeriod
 import com.music.bitchord.data.stats.ReplaySummary
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.components.ShelfRow
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.rememberArtworkColors
@@ -223,14 +225,6 @@ fun ReplayScreen(
                             dark = dark,
                             onClick = {},
                         )
-                    } else if (ArtistFacts.genresAvailable) {
-                        item("genres-pending") {
-                            Note(
-                                text = stringResource(R.string.genres_pending),
-                                dark = dark,
-                                modifier = Modifier.padding(horizontal = PAGE_GUTTER + 4.dp),
-                            )
-                        }
                     }
 
                     item("habits") { Habits(summary, dark) }
@@ -257,6 +251,17 @@ private fun Heading(state: ReplayState, onPeriodChange: (ReplayPeriod) -> Unit, 
     val textColor = if (dark) Color.White else Color.Black
     Column(Modifier.padding(horizontal = PAGE_GUTTER + 4.dp)) {
         Spacer(Modifier.height(48.dp))
+        // The same note mark the Home heading carries, so the Replay tab opens
+        // with the app's own signature rather than a bare word.
+        Icon(
+            painter = painterResource(R.drawable.ic_note),
+            contentDescription = null,
+            tint = textColor,
+            modifier = Modifier
+                .padding(bottom = 14.dp)
+                .height(52.dp)
+                .aspectRatio(367f / 512f),
+        )
         Text(
             text = stringResource(R.string.replay),
             style = MaterialTheme.typography.displayLarge,
@@ -333,7 +338,9 @@ internal fun ReplayCardRow(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = PAGE_GUTTER + 4.dp),
 ) {
-    LazyRow(
+    // Settles on the nearest card, like Home's card shelves, rather than
+    // stopping wherever the fling runs out with a card cut off at each edge.
+    ShelfRow(
         modifier = modifier,
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -1,5 +1,6 @@
 package com.music.bitchord.data
 
+import com.music.bitchord.data.sources.DolbyAudio
 import com.music.bitchord.data.sources.SourceTrackKeys
 import com.music.bitchord.data.sources.StreamFormat
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -105,9 +106,30 @@ object NerdStats {
         val isLossless: Boolean
             get() = isLosslessMime(mimeType)
 
-        /** Dolby Atmos decoded as E-AC-3 JOC; deliberately distinct from lossless. */
+        /**
+         * Dolby Atmos decoded as E-AC-3 JOC; deliberately distinct from lossless.
+         *
+         * The decoder's word is the one that counts, for the same reason
+         * [isLossless] gives: a source that says "E-AC-3" and quietly serves
+         * Opus is not playing Atmos.
+         *
+         * The one exception is the window before the decoder has said anything
+         * at all — [mimeType] is null there, which means "not measured yet",
+         * not "measured and found to be something else". In that window the
+         * source's own claim is what there is, and waiting for the decoder to
+         * be configured before the badge appears is how a track that *is*
+         * Atmos spent its first few seconds reading as ordinary lossy audio.
+         * The moment the decoder reports, its answer replaces the claim
+         * outright — and a claim that has been abandoned is dropped by
+         * [clearDeclared], so it cannot outlive the stream it described.
+         */
         val isDolbyAtmos: Boolean
-            get() = isDolbyAtmosMime(mimeType)
+            get() = isDolbyAtmosMime(mimeType) ||
+                (mimeType == null && claimed?.isDolbyAtmos == true)
+
+        /** Any measured Dolby family; TrueHD/MLP do not need to pretend to be Atmos. */
+        val isDolby: Boolean
+            get() = isDolbyMime(mimeType) || (mimeType == null && claimed?.isDolby == true)
 
         /**
          * Whether this is better than CD quality — the line Tidal, Deezer and
@@ -176,7 +198,7 @@ object NerdStats {
      * `audio/raw` is here because that is how Media3 names PCM — a WAV stream
      * reaches the renderer as raw samples, not as `audio/wav`.
      */
-    private val LOSSLESS_CODEC_SUFFIXES = listOf("flac", "alac", "raw")
+    private val LOSSLESS_CODEC_SUFFIXES = listOf("flac", "alac", "raw", "truehd", "mlp")
 
     /**
      * Whether [mimeType] names a bit-exact codec.
@@ -201,8 +223,21 @@ object NerdStats {
         if (hz < 1_000_000) null
         else java.math.BigDecimal(hz).movePointLeft(6).stripTrailingZeros().toPlainString() + " MHz"
 
-    fun isDolbyAtmosMime(mimeType: String?): Boolean =
-        mimeType != null && (mimeType.endsWith("eac3-joc") || mimeType.endsWith("eac3"))
+    /**
+     * Whether [mimeType] is the decoder being handed a Dolby mix.
+     *
+     * AC-4 and AC-3/E-AC-3 (including JOC) use the app's Atmos path. A DASH
+     * manifest routinely states `ec-3` and leaves object coding to a
+     * supplemental property; Amazon's AC-4 arrives in a generic MP4 container
+     * before Media3 identifies `audio/ac4`. The shared [DolbyAudio] aliases
+     * make the decoder agree with the source instead of waiting for another
+     * upgrade pass to discover what is already playing. TrueHD/MLP and MAT
+     * remain [isDolbyMime] without making an Atmos claim on codec alone.
+     */
+    fun isDolbyAtmosMime(mimeType: String?): Boolean = DolbyAudio.isAtmos(mimeType)
+
+    /** Any Dolby coding, including lossless TrueHD/MLP and MAT carriage. */
+    fun isDolbyMime(mimeType: String?): Boolean = DolbyAudio.codec(mimeType) != null
 
     fun isRawPcm(mimeType: String?): Boolean =
         mimeType != null && (mimeType == "audio/raw" || mimeType.endsWith("wav", ignoreCase = true) || mimeType == "audio/x-wav")
@@ -235,8 +270,12 @@ object NerdStats {
             mimeType.endsWith("raw", ignoreCase = true) -> "PCM"
             mimeType.startsWith("audio/dsd", ignoreCase = true) -> mimeType.substringAfter('/').uppercase()
             mimeType.endsWith("vorbis", ignoreCase = true) -> "Vorbis"
-            mimeType.endsWith("eac3-joc", ignoreCase = true) -> "E-AC-3 JOC"
-            mimeType.endsWith("eac3", ignoreCase = true) -> "E-AC-3"
+            DolbyAudio.codec(mimeType) == "ac4" -> "AC-4"
+            DolbyAudio.codec(mimeType) == "eac3-joc" -> "E-AC-3 JOC"
+            DolbyAudio.codec(mimeType) == "eac3" -> "E-AC-3"
+            DolbyAudio.codec(mimeType) == "ac3" -> "AC-3"
+            DolbyAudio.codec(mimeType) == "truehd" -> "Dolby TrueHD"
+            DolbyAudio.codec(mimeType) == "mat" -> "Dolby MAT"
             mimeType.contains("/") -> mimeType.substringAfterLast("/").uppercase()
             else -> mimeType.uppercase()
         }
@@ -385,6 +424,26 @@ object NerdStats {
     }
 
     fun pickedBitrateKbps(videoId: String?): Int? = videoId?.let { picked[it] }
+
+    /**
+     * The resolver's bitrate for the stream behind [mediaId], for when neither
+     * the decoder nor a measurement has one. Only ever a lossy figure: a
+     * lossless claim states the master's PCM rate, not the encoded one.
+     *
+     * A declared format that names its stream is the stream the player was
+     * handed, so YouTube's [picked] figure for the same id describes the one
+     * it replaced — how an addon's AAC that stated no bitrate read as the
+     * Opus 160 it stood in for. The pick is used only when nothing was
+     * declared, or the declaration is the empty one a plain YouTube resolve
+     * leaves.
+     */
+    fun resolverBitrateKbps(mediaId: String?): Int? {
+        val declared = declaredFormat(mediaId)
+        if (declared != null && (declared.codec != null || declared.kbps != null)) {
+            return declared.kbps?.takeIf { declared.isLossless != true }
+        }
+        return pickedBitrateKbps(mediaId)
+    }
 
     /**
      * Undoes [onSourceStream] for [trackId].

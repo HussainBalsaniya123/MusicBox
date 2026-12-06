@@ -4,6 +4,8 @@ import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -86,10 +88,11 @@ object CanvasRepository {
         // stands instead.
         val album = song.albumName
         val spotifyFirst = AppSettings.prioritizeSpotifyCanvas.value
-        val key = cacheKey("song|${song.videoId}", spotifyFirst)
+        val spotify = AppSettings.spotifyCanvasEnabled.value
+        val key = cacheKey(songKey(song), spotifyFirst, spotify)
 
         return resolve(key, album != null) {
-            if (spotifyFirst) {
+            if (spotifyFirst && spotify) {
                 firstHit(
                     { SpotifyCanvas.search(title, artist, album) },
                     { AppleMusicCanvas.search(title, artist, album) },
@@ -101,9 +104,47 @@ object CanvasRepository {
                     { AppleMusicCanvas.search(title, artist, album) },
                     { TidalCanvas.search(title, artist, album) },
                     { CommunityCanvas.search(title, artist, album) },
-                    { SpotifyCanvas.search(title, artist, album) },
+                    {
+                        if (spotify) SpotifyCanvas.search(title, artist, album) else null
+                    },
                 ) { it.matches(title, artist, album) }
             }
+        }
+    }
+
+    /**
+     * The animated covers the lyrics share can offer for [song], by source.
+     *
+     * Starts from the clip the player is already showing ([cached]) — that is
+     * the one the listener has seen, and it was found with the album in hand,
+     * which is what lets Apple's search land. Searching again here without it
+     * was turning the player's own clip down. Whatever source the player's
+     * clip didn't come from is then looked up on its own, Apple and Spotify
+     * each, rather than first-hit-wins. A clip from Tidal or the community
+     * index comes back under [CanvasSource.OTHER]. Each search is held to
+     * [CanvasArtwork.matches].
+     */
+    suspend fun shareClipsFor(song: Song): Map<CanvasSource, CanvasArtwork> = coroutineScope {
+        val playing = cached(song)
+        val title = song.title.cleaned()
+        val artist = song.artist.cleaned()
+        if (title.isBlank() || artist.isBlank()) {
+            return@coroutineScope playing?.let { mapOf(it.source to it) }.orEmpty()
+        }
+        val album = song.albumName ?: playing?.album
+        fun CanvasArtwork?.ok() = this?.takeIf { it.matches(title, artist, album) }
+        val apple = async(Dispatchers.IO) {
+            if (playing?.source == CanvasSource.APPLE) playing
+            else runCatching { AppleMusicCanvas.search(title, artist, album) }.getOrNull().ok()
+        }
+        val spotify = async(Dispatchers.IO) {
+            if (playing?.source == CanvasSource.SPOTIFY) playing
+            else runCatching { SpotifyCanvas.search(title, artist, album) }.getOrNull().ok()
+        }
+        buildMap {
+            if (playing?.source == CanvasSource.OTHER) put(CanvasSource.OTHER, playing)
+            apple.await()?.let { put(CanvasSource.APPLE, it) }
+            spotify.await()?.let { put(CanvasSource.SPOTIFY, it) }
         }
     }
 
@@ -116,8 +157,9 @@ object CanvasRepository {
      */
     fun cached(song: Song): CanvasArtwork? {
         val key = cacheKey(
-            base = "song|${song.videoId}",
+            base = songKey(song),
             spotifyFirst = AppSettings.prioritizeSpotifyCanvas.value,
+            spotifyEnabled = AppSettings.spotifyCanvasEnabled.value,
         )
         return synchronized(cache) { cache[key]?.artwork }
     }
@@ -136,8 +178,9 @@ object CanvasRepository {
         if (name.isBlank() || credit.isBlank()) return null
 
         val spotifyFirst = AppSettings.prioritizeSpotifyCanvas.value
-        return resolve(cacheKey("album|$name|$credit", spotifyFirst), withAlbum = true) {
-            if (spotifyFirst) {
+        val spotify = AppSettings.spotifyCanvasEnabled.value
+        return resolve(cacheKey("album|$name|$credit", spotifyFirst, spotify), withAlbum = true) {
+            if (spotifyFirst && spotify) {
                 firstHit(
                     { SpotifyCanvas.searchAlbum(name, credit) },
                     { AppleMusicCanvas.searchAlbum(name, credit) },
@@ -149,15 +192,31 @@ object CanvasRepository {
                     { AppleMusicCanvas.searchAlbum(name, credit) },
                     { TidalCanvas.searchAlbum(name, credit) },
                     { CommunityCanvas.searchAlbum(name, credit) },
-                    { SpotifyCanvas.searchAlbum(name, credit) },
+                    {
+                        if (spotify) SpotifyCanvas.searchAlbum(name, credit) else null
+                    },
                 ) { it.matches(name, credit, name) }
             }
         }
     }
 
+    /**
+     * The track's id plus the title and artist the search is made from. The id
+     * alone is not enough: an id that is blank, or one that two catalogues
+     * both use, would hand one song's clip to every other song sharing it.
+     * Each field but the last is length-prefixed, so a "|" inside a title
+     * can't make two songs' keys collide. Raw strings rather than [cleaned]
+     * ones, so [cached] stays a plain concatenation on the main thread.
+     */
+    private fun songKey(song: Song): String =
+        "song|${song.videoId.length}:${song.videoId}|${song.title.length}:${song.title}|${song.artist}"
+
     /** Priority is part of the question, so a toggle never reuses the other order's answer. */
-    private fun cacheKey(base: String, spotifyFirst: Boolean): String =
-        "$base|spotifyFirst=$spotifyFirst"
+    private fun cacheKey(
+        base: String,
+        spotifyFirst: Boolean,
+        spotifyEnabled: Boolean,
+    ): String = "$base|spotifyFirst=$spotifyFirst|spotify=$spotifyEnabled"
 
     private suspend fun resolve(
         key: String,

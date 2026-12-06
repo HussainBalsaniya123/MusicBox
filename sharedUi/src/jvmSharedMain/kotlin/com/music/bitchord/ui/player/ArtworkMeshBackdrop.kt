@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.ui.graphics.ColorUtils
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -43,6 +45,8 @@ import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.artworkAt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -78,7 +82,56 @@ import kotlin.random.Random
  * as the old backdrop draws — would be thirty-six full-screen radial gradients.
  */
 @Immutable
-class ArtworkMesh internal constructor(internal val image: ImageBitmap)
+class ArtworkMesh internal constructor(
+    internal val image: ImageBitmap,
+    /**
+     * Whether this mesh was read off a moving picture.
+     *
+     * It changes how the mesh arrives rather than what it is: a mesh read off
+     * a still sleeve is a change of record and is eased in slowly, while a
+     * mesh read off a clip is the next moment of the same picture and has to
+     * be there before the next one — a long fade there would never finish,
+     * and the backdrop would sit at a fraction of every colour for ever.
+     */
+    internal val live: Boolean = false,
+    /**
+     * The lightest and darkest of the sleeve's top band, where the "Playing
+     * from" header sits over a full-bleed cover. Read in the same pass as the
+     * mesh, off a still sleeve only; null off a clip frame.
+     */
+    internal val header: BandBounds? = null,
+)
+
+/**
+ * A blurred copy of a frame off a playing cover, re-blurred as the frame
+ * changes.
+ *
+ * The same small box blur the still covers get — see [boxBlurred] — over the
+ * same small copy, so the backdrop behind an animated cover is the cover
+ * itself, blurred, and it moves with it.
+ *
+ * Keyed on the frame, so a new one cancels the blur still in flight: at
+ * thirty frames a second the queue never builds up, and what is on screen is
+ * always the last frame that finished rather than the last frame that
+ * started.
+ *
+ * The frames arrive as a flow rather than as a value: a value read in the
+ * caller's composition would recompose everything above this backdrop every
+ * time a frame was captured, which is the whole player, several times a
+ * second. The flow is collected here instead, and only this backdrop is
+ * invalidated when a frame lands.
+ */
+@Composable
+fun rememberLiveBlurImage(frames: Flow<ImageBitmap?>?, darkTheme: Boolean = false): ImageBitmap? {
+    var blurred by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(frames, darkTheme) {
+        frames?.collectLatest { source ->
+            if (source == null) return@collectLatest
+            blurred = withContext(Dispatchers.Default) { source.boxBlurred(FULL_BLUR_PASSES, darkTheme) }
+        }
+    }
+    return blurred
+}
 
 /**
  * One pre-blurred bitmap for the full-cover player backdrop.
@@ -90,33 +143,67 @@ class ArtworkMesh internal constructor(internal val image: ImageBitmap)
  * thread, and cached by URL. Drawing it thereafter is one bilinear image sample.
  * The small decode and CPU pass are staggered by the caller after a song change,
  * so they never land on the track hand-off itself.
+ *
+ * On a skip to a cover that has not been blurred yet, the last cover's blur is
+ * held until the new one is ready, rather than dropped to null for the length
+ * of the decode, which faded the backdrop to its fallback grey between every
+ * two songs. [FullArtworkBlurBackdrop] crossfades from one to the other.
  */
 @Composable
 fun rememberFullArtworkBlurImage(
     imageUrl: String?,
     artPx: Int = CARD_ART_PX,
     prepare: Boolean = true,
+    /** Dark theme: the blur is toned dark — see [darkThemeToned]. Cached per theme. */
+    darkTheme: Boolean = false,
 ): ImageBitmap? {
     val context = LocalPlatformContext.current
-    var image by remember(imageUrl) { mutableStateOf(imageUrl?.let(fullBlurCache::get)) }
+    // Not keyed on the URL: see the doc above. Cached per theme: dark theme
+    // tones the blur — see [darkThemeToned].
+    val cacheKey = imageUrl?.let { fullBlurKey(it, darkTheme) }
+    var image by remember { mutableStateOf(cacheKey?.let(fullBlurCache::get)) }
 
-    LaunchedEffect(imageUrl, artPx, prepare) {
-        if (!prepare || imageUrl == null || image != null) return@LaunchedEffect
-        val request = ImageRequest.Builder(context)
-            // Same URL as the player's 1200px sleeve, so this is a small decode
-            // from Coil's shared fetch/disk result rather than another download.
-            .data(imageUrl.artworkAt(artPx))
-            .size(FULL_BLUR_SOURCE_PX)
-            .forPixelAccess()
-            .build()
-        val result = SingletonImageLoader.get(context).execute(request)
-        val bitmap = (result as? SuccessResult)?.image?.toImageBitmap() ?: return@LaunchedEffect
-        val blurred = withContext(Dispatchers.Default) { bitmap.boxBlurred(FULL_BLUR_PASSES) }
-        val ready = blurred
-        fullBlurCache[imageUrl] = ready
-        image = ready
+    LaunchedEffect(imageUrl, artPx, prepare, darkTheme) {
+        if (imageUrl == null || cacheKey == null) {
+            // No cover at all: nothing to hold on to.
+            image = null
+            return@LaunchedEffect
+        }
+        fullBlurCache[cacheKey]?.let {
+            image = it
+            return@LaunchedEffect
+        }
+        if (!prepare) return@LaunchedEffect
+        loadFullArtworkBlur(context, imageUrl, artPx, darkTheme)?.let { image = it }
     }
     return image
+}
+
+private fun fullBlurKey(url: String, darkTheme: Boolean): String = if (darkTheme) "$url#dark" else url
+
+/** The full-cover blur already made for [url] in this theme, if any. Main only. */
+internal fun cachedFullArtworkBlur(url: String, darkTheme: Boolean): ImageBitmap? =
+    fullBlurCache[fullBlurKey(url, darkTheme)]
+
+/** Makes [url]'s full-cover blur ahead of time. Main only. */
+internal suspend fun prepareFullArtworkBlur(context: PlatformContext, url: String, artPx: Int, darkTheme: Boolean) {
+    if (cachedFullArtworkBlur(url, darkTheme) == null) loadFullArtworkBlur(context, url, artPx, darkTheme)
+}
+
+/** Decodes a small copy of [url], blurs it off the main thread and caches it. Main only. */
+private suspend fun loadFullArtworkBlur(context: PlatformContext, url: String, artPx: Int, darkTheme: Boolean): ImageBitmap? {
+    val request = ImageRequest.Builder(context)
+        // Same URL as the player's 1200px sleeve, so this is a small decode
+        // from Coil's shared fetch/disk result rather than another download.
+        .data(url.artworkAt(artPx))
+        .size(FULL_BLUR_SOURCE_PX)
+        .forPixelAccess()
+        .build()
+    val result = SingletonImageLoader.get(context).execute(request)
+    val bitmap = (result as? SuccessResult)?.image?.toImageBitmap() ?: return null
+    val blurred = withContext(Dispatchers.Default) { bitmap.boxBlurred(FULL_BLUR_PASSES, darkTheme) }
+    fullBlurCache[fullBlurKey(url, darkTheme)] = blurred
+    return blurred
 }
 
 /**
@@ -140,31 +227,104 @@ fun rememberFullArtworkBlurImage(
 fun FullArtworkBlurBackdrop(
     image: ImageBitmap?,
     modifier: Modifier = Modifier,
+    /**
+     * Frames off a playing cover, when there are any.
+     *
+     * The backdrop behind an animated cover used to be the still sleeve's
+     * blur — blurred once per song and then left alone — so a picture moved
+     * over a backdrop that did not. With the frames of the clip in hand the
+     * backdrop can be the clip too; see [rememberLiveBlurImage].
+     *
+     * A flow, not a value: see [rememberLiveBlurImage] for why a captured
+     * frame must not reach the caller's composition.
+     */
+    liveFrames: Flow<ImageBitmap?>? = null,
+    /**
+     * The player ink's grade over the scrim — black under light ink, white
+     * under dark — read in the draw phase, so its fade never recomposes. See
+     * [resolveInk].
+     */
+    blackWash: () -> Float = { 0f },
+    whiteWash: () -> Float = { 0f },
+    /**
+     * Told which image this backdrop is actually showing — the live blur
+     * while a cover is playing, the still one otherwise — so the ink can be
+     * judged against it. Called from an effect, never from composition.
+     */
+    onShown: suspend (ImageBitmap) -> Unit = {},
+    /** Dark theme: a clip's live blur is toned like the still one. */
+    darkTheme: Boolean = false,
 ) {
-    val imageAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (image != null) 1f else 0f,
-        animationSpec = tween(320, easing = FastOutSlowInEasing),
-        label = "preparedBackdropImage",
-    )
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    // The blur of the frame, re-blurred as the frame changes. While there is
+    // one it *is* the backdrop.
+    val liveBlur = rememberLiveBlurImage(liveFrames, darkTheme)
+    // The still on screen.
+    var still by remember { mutableStateOf(image) }
+    val shown = liveBlur ?: still
+    // The ink is judged against the image this backdrop is going to.
+    val inkTarget = liveBlur ?: image
+    LaunchedEffect(inkTarget) {
+        inkTarget?.let { onShown(it) }
+    }
+    // One cover's blur crossfading straight into the next on a skip, with the
+    // outgoing one held underneath for the length of the fade only. The fade
+    // is an Animatable read in the layer, so it composes nothing per frame;
+    // outside a skip there is one image drawn, as before.
+    val imageAlpha = remember { Animatable(if (shown != null) 1f else 0f) }
+    var under by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(image) {
+        val outgoing = still
+        still = image
+        when {
+            image == null -> imageAlpha.animateTo(0f, tween(FULL_BLUR_FADE_MS, easing = FastOutSlowInEasing))
+            // A live blur follows a playing clip frame by frame and is on top
+            // of this either way: a still changing under it needs no fade.
+            liveBlur != null -> imageAlpha.snapTo(1f)
+            outgoing != null && outgoing !== image && imageAlpha.value > 0f -> {
+                under = outgoing
+                try {
+                    imageAlpha.snapTo(0f)
+                    imageAlpha.animateTo(1f, tween(FULL_BLUR_FADE_MS, easing = FastOutSlowInEasing))
+                } finally {
+                    under = null
+                }
+            }
+            else -> imageAlpha.animateTo(1f, tween(FULL_BLUR_FADE_MS, easing = FastOutSlowInEasing))
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize().background(FallbackBackdrop)) {
-        image?.let { bitmap ->
+        under?.let { bitmap ->
             val painter = remember(bitmap) { BitmapPainter(bitmap) }
             Image(
                 painter = painter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = imageAlpha },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        shown?.let { bitmap ->
+            val painter = remember(bitmap) { BitmapPainter(bitmap) }
+            Image(
+                painter = painter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = imageAlpha.value },
             )
         }
 
-        // Lyrics and queue are dense white foregrounds. Preserve the cover's
+        // Lyrics and queue are dense foregrounds. Preserve the cover's
         // colour and layout, but keep bright sleeves from lowering contrast.
+        // The ink's grade rides in this same gradient, so it costs no layer.
         Canvas(Modifier.fillMaxSize()) {
+            val black = blackWash()
+            val white = whiteWash()
             drawRect(
                 brush = Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = 0.34f),
-                    0.55f to Color.Black.copy(alpha = 0.48f),
-                    1f to Color.Black.copy(alpha = 0.64f),
+                    FULL_BLUR_SCRIM_POSITIONS[0] to gradedScrimStop(FULL_BLUR_SCRIM_ALPHAS[0], black, white),
+                    FULL_BLUR_SCRIM_POSITIONS[1] to gradedScrimStop(FULL_BLUR_SCRIM_ALPHAS[1], black, white),
+                    FULL_BLUR_SCRIM_POSITIONS[2] to gradedScrimStop(FULL_BLUR_SCRIM_ALPHAS[2], black, white),
                 ),
             )
         }
@@ -183,7 +343,6 @@ fun FullArtworkBlurBackdrop(
 @Composable
 fun rememberArtworkMesh(
     imageUrl: String?,
-    canvasFrame: ImageBitmap? = null,
     /**
      * The artwork size to read, which should be the one the caller already has
      * on screen. Nothing here survives being averaged into thirty-six cells, so
@@ -192,6 +351,20 @@ fun rememberArtworkMesh(
      * second copy of the same cover comes over the wire.
      */
     artPx: Int = CARD_ART_PX,
+    /**
+     * The clip's frames, when the backdrop follows a moving cover.
+     *
+     * A flow, not a value: see [rememberLiveBlurImage] for why a captured
+     * frame must not reach the caller's composition. The mesh is read from
+     * each frame as it arrives, off the main thread, and a frame that arrives
+     * while the last one is still being read cancels it.
+     */
+    liveFrames: Flow<ImageBitmap?>? = null,
+    /**
+     * Whether the app is in dark theme. A pale cover is tone-mapped dark for
+     * it — see [darkThemeMeshCell] — and the answer is cached per theme.
+     */
+    darkTheme: Boolean = false,
 ): ArtworkMesh? {
     val context = LocalPlatformContext.current
     // The last mesh that was on screen, whatever it was read from. A cover
@@ -201,28 +374,34 @@ fun rememberArtworkMesh(
     // its own thumbnail. Wrong colour for one decode is the trade; absent
     // colour was the flicker.
     val heldMesh = remember { mutableStateOf<ArtworkMesh?>(null) }
+    val cacheKey = imageUrl?.let { meshKey(it, darkTheme) }
+    // Live blur on: the wash follows the clip frame by frame. Off: it follows
+    // it at the slow rate the frames arrive at anyway.
+    val liveBlur by PlayerSettings.liveBlur.collectAsStateWithLifecycle()
+    // Whether the wash is blurred at all. A moving wash is blurred on the CPU
+    // — see [ArtworkMeshBackdrop] — and this is the switch that turns that
+    // off as well as the GPU's.
+    val reduceDynamicBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     // Seeded from the cache so a cover that has been seen before is on colour
     // in its first frame, with nothing to fade in from — and from
     // [heldMesh] otherwise, carried over for the reason above.
-    var mesh by remember(imageUrl) {
-        mutableStateOf(imageUrl?.let(meshCache::get) ?: heldMesh.value)
+    var mesh by remember(cacheKey) {
+        mutableStateOf(cacheKey?.let(meshCache::get) ?: heldMesh.value)
     }
     // What the mesh on screen was actually read from: null while it is a
     // carry-over from the previous cover. Without this the guard below would
     // read the carried mesh as this cover's own answer and never decode the
     // new one.
-    var meshUrl by remember(imageUrl) {
-        mutableStateOf(if (imageUrl != null && meshCache.get(imageUrl) != null) imageUrl else null)
+    var meshUrl by remember(cacheKey) {
+        mutableStateOf(if (cacheKey != null && meshCache.get(cacheKey) != null) cacheKey else null)
     }
     LaunchedEffect(mesh) { heldMesh.value = mesh }
 
-    LaunchedEffect(imageUrl, artPx) {
-        if (imageUrl == null || meshUrl == imageUrl) return@LaunchedEffect
-        val request = ImageRequest.Builder(context)
-            .data(imageUrl.artworkAt(artPx))
-            .size(MESH_PX)
-            .forPixelAccess() // the sleeve has to be read back pixel by pixel
-            .build()
+    LaunchedEffect(imageUrl, artPx, darkTheme) {
+        val url = imageUrl ?: return@LaunchedEffect
+        val key = meshKey(url, darkTheme)
+        if (meshUrl == key) return@LaunchedEffect
+        val request = meshRequest(context, url, artPx)
         // Tried more than once, because this effect is keyed on the artwork and
         // nothing else: a read that fails is not retried by Coil and cannot be
         // re-triggered from here, so one dropped connection used to leave the
@@ -234,30 +413,87 @@ fun rememberArtworkMesh(
             val result = SingletonImageLoader.get(context).execute(request)
             val bitmap = (result as? SuccessResult)?.image?.toImageBitmap()
             if (bitmap != null) {
-                val found = withContext(Dispatchers.Default) { meshOf(bitmap, imageUrl.hashCode()) }
+                val found = withContext(Dispatchers.Default) {
+                    meshOf(bitmap, url.hashCode(), darkTheme = darkTheme, header = true)
+                }
                 if (found != null) {
-                    meshCache[imageUrl] = found
+                    meshCache[key] = found
                     mesh = found
                 }
                 // A cover that decoded but had no mesh in it — see [meshOf] —
                 // is an answer, not a failure. Asking again gets the same one.
-                meshUrl = imageUrl
+                meshUrl = key
                 return@LaunchedEffect
             }
         }
     }
 
-    LaunchedEffect(canvasFrame) {
-        val frame = canvasFrame ?: return@LaunchedEffect
-        // Reject frames that are too dark or uniform — they are almost always
-        // the first read after a surface recreation, before ExoPlayer has
-        // decoded real content.  A frame whose mean luminance is below this
-        // threshold is discarded; the last valid mesh is kept instead.
-        if (isLikelyBlackFrame(frame)) return@LaunchedEffect
-        mesh = withContext(Dispatchers.Default) { meshOf(frame, imageUrl?.hashCode() ?: 0) } ?: mesh
-        meshUrl = imageUrl
+    LaunchedEffect(liveFrames, cacheKey, liveBlur, reduceDynamicBlur, darkTheme) {
+        // The still sleeve's seed, not the cache key's: the key carries the
+        // theme, and the clip's wash must land in the sleeve's arrangement.
+        val seed = imageUrl?.hashCode() ?: 0
+        var lastReadAt = 0L
+        // Held to one read every [LIVE_READ_GAP_MS] however fast the frames
+        // arrive. The frames themselves are captured at their own rate — see
+        // `LIVE_REFRESH_LIVE_MS` in `NowPlayingScreen` — and a burst of them
+        // is not a reason to rebuild the wash for every one: the wash is
+        // blurred past the point where a step between two reads shows, so a
+        // read that lands less than a tenth of a second after the last one is
+        // a read nobody can see.
+        //
+        // Read with `collect` rather than `collectLatest`: a new frame must
+        // not cancel a read that is already running, or a clip producing
+        // frames faster than a read takes would never finish one.
+        val gapMs = LIVE_READ_GAP_MS
+        liveFrames?.collect { frame ->
+            if (frame == null) return@collect
+            val now = System.nanoTime()
+            if (gapMs > 0L && lastReadAt != 0L && now - lastReadAt < gapMs * 1_000_000L) {
+                return@collect
+            }
+            lastReadAt = now
+            // The frame is judged and averaged in one read of it — see
+            // [meshOf] — and the texture comes back softened, because a moving
+            // wash is blurred on the CPU rather than by the GPU. See
+            // [ArtworkMeshBackdrop].
+            mesh = withContext(Dispatchers.Default) {
+                meshOf(
+                    frame,
+                    seed,
+                    live = true,
+                    soften = !reduceDynamicBlur,
+                    darkTheme = darkTheme,
+                )
+            } ?: mesh
+            com.music.bitchord.data.PerfCounters.bump(
+                com.music.bitchord.data.PerfCounters.Counter.MESH_READ,
+            )
+            meshUrl = cacheKey
+        }
     }
     return mesh
+}
+
+private fun meshRequest(context: PlatformContext, url: String, artPx: Int): ImageRequest =
+    ImageRequest.Builder(context)
+        .data(url.artworkAt(artPx))
+        .size(MESH_PX)
+        .forPixelAccess() // the sleeve has to be read back pixel by pixel
+        .build()
+
+/** The mesh already read for [url] in this theme, if any. Main only. */
+internal fun cachedArtworkMesh(url: String, darkTheme: Boolean): ArtworkMesh? = meshCache[meshKey(url, darkTheme)]
+
+/** Reads [url]'s mesh into the cache ahead of time. Main only. */
+internal suspend fun prepareArtworkMesh(context: PlatformContext, url: String, artPx: Int, darkTheme: Boolean) {
+    val key = meshKey(url, darkTheme)
+    if (meshCache[key] != null) return
+    val result = SingletonImageLoader.get(context).execute(meshRequest(context, url, artPx))
+    val bitmap = (result as? SuccessResult)?.image?.toImageBitmap() ?: return
+    val found = withContext(Dispatchers.Default) {
+        meshOf(bitmap, url.hashCode(), darkTheme = darkTheme, header = true)
+    } ?: return
+    meshCache[key] = found
 }
 
 /**
@@ -301,8 +537,12 @@ fun ArtworkMeshBackdrop(
     /**
      * How far down the surface the artwork's bottom edge sits. Zero for a
      * surface with no artwork over it, which puts the whole mesh on screen.
+     *
+     * Asked for at draw time rather than given as a value: the line moves
+     * while the player is opening and closing, and a value read in
+     * composition would recompose the whole player with it.
      */
-    seam: Dp = 0.dp,
+    seam: () -> Dp = { 0.dp },
     /** What the surface is before any artwork has been read. */
     fallback: Color = FallbackBackdrop,
     /**
@@ -316,12 +556,46 @@ fun ArtworkMeshBackdrop(
      * several times a second.
      */
     blurRadius: Dp = 32.dp,
+    /**
+     * How far the wash below [liftFrom] is lifted.
+     *
+     * The wash is the artwork's own colours stretched down the screen, and the
+     * brightest of it sat directly under the picture — which is where the
+     * transport and the buttons are, and the one band of the screen where the
+     * colour competes with the controls.
+     *
+     * Lifting it puts that colour back up behind the artwork, where it is part
+     * of the picture, and leaves the controls standing on a calmer band.
+     *
+     * Only the part below [liftFrom] moves. The wash above it is behind the
+     * picture, and the picture does not move.
+     */
+    lift: () -> Dp = { 0.dp },
+    /**
+     * Where the lifted part begins: the artwork's own bottom edge.
+     *
+     * Zero lifts nothing — there is no line below the artwork to lift from,
+     * and a lift from the top of the screen would take the wash behind the
+     * picture with it.
+     */
+    liftFrom: () -> Dp = { 0.dp },
+    /**
+     * The player ink's grade over the scrim — black under light ink, white
+     * under dark. Read in the draw phase, so its fade invalidates the drawing
+     * and never recomposes. See [resolveInk].
+     */
+    blackWash: () -> Float = { 0f },
+    whiteWash: () -> Float = { 0f },
+    /**
+     * The legibility scrim and the ink's dark-or-bright wash over the mesh. Off
+     * draws the blur bare, as 3.1 had it — the Now Playing setting's switch.
+     */
+    overlay: Boolean = true,
 ) {
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
     val reduceDynamicBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     // RenderEffect only; below API 31 `blur` is a no-op. It is not missed here —
     // the CPU-side interpolation is what carries the smoothness.
-    val canBlur = !reduceDynamicBlur && renderEffectBlurSupported
 
     // The mesh on screen, and the one fading in over it. Two states rather than
     // one animated value because what crossfades here is a pair of bitmaps, not
@@ -330,6 +604,23 @@ fun ArtworkMeshBackdrop(
     var shown by remember { mutableStateOf(mesh) }
     var incoming by remember { mutableStateOf<ArtworkMesh?>(null) }
     val fade = remember { Animatable(0f) }
+
+    // A moving wash does not get the GPU's blur at all.
+    //
+    // The GPU's blur is a full-screen `RenderEffect`: every redraw of this
+    // canvas re-applies it to every pixel on the screen, and a moving picture
+    // redraws this canvas the whole time it is moving — the mesh is eased from
+    // one read to the next. So on a clip the effect is paid for at the
+    // display's own rate, and on a phone whose graphics are drawn in software
+    // that is the whole battery.
+    //
+    // A moving mesh is softened on the CPU instead, in the texture itself:
+    // sixty-four texels across, blurred once before it is uploaded, and then
+    // stretched by the sampler like any other. The wash on screen is the same
+    // wash of the same colours, and the GPU is left to do the one thing it is
+    // good at, which is putting a texture on a screen.
+    val liveOnScreen = shown?.live == true || incoming?.live == true
+    val canBlur = !reduceDynamicBlur && renderEffectBlurSupported && !liveOnScreen
 
     LaunchedEffect(mesh) {
         val next = mesh ?: return@LaunchedEffect
@@ -350,7 +641,15 @@ fun ArtworkMeshBackdrop(
         }
         incoming = next
         fade.snapTo(0f)
-        fade.animateTo(1f, tween(MESH_FADE_MS, easing = FastOutSlowInEasing))
+        // A moving picture's mesh is eased in over a fraction of the gap
+        // between reads, so the backdrop is at the colour the picture is at
+        // by the time the next picture arrives. A still sleeve's mesh keeps
+        // the long fade, which is a change of record rather than a change of
+        // frame.
+        fade.animateTo(
+            1f,
+            tween(if (next.live) LIVE_MESH_FADE_MS else MESH_FADE_MS, easing = FastOutSlowInEasing),
+        )
         shown = next
         incoming = null
     }
@@ -370,24 +669,43 @@ fun ArtworkMeshBackdrop(
             .background(fallback)
             .then(if (canBlur) Modifier.blur(blurRadius) else Modifier),
     ) {
-        val seamY = seam.toPx().coerceIn(0f, size.height)
+        val seamY = seam().toPx().coerceIn(0f, size.height)
         shown?.let { drawMesh(it, seamY, alpha = 1f) }
         // Read here rather than in composition: an Animatable read inside a
         // draw lambda invalidates the drawing and leaves composition out of it.
         incoming?.let { drawMesh(it, seamY, alpha = fade.value) }
 
+        // The wash below the artwork, lifted — see [lift].
+        //
+        // Drawn over the wash already on screen rather than instead of it, so
+        // the part above the artwork's own bottom edge is left exactly as it
+        // was: that part is behind the picture, and the picture does not move.
+        val liftFromPx = liftFrom().toPx()
+        val liftPx = lift().toPx()
+        if (liftPx > 0.5f && liftFromPx > 0f && liftFromPx < size.height) {
+            clipRect(top = liftFromPx) {
+                shown?.let { drawMeshLifted(it, seamY, liftPx, alpha = 1f) }
+                incoming?.let { drawMeshLifted(it, seamY, liftPx, alpha = fade.value) }
+            }
+        }
+
         // Enough of a scrim to keep white text off a bright sleeve, and no
-        // more. The old backdrop needed a heavier one because it lightened
-        // every colour it drew to a fixed band; these are the sleeve's own,
-        // and a sleeve that ends dark should leave a dark screen.
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color.Black.copy(alpha = 0.06f),
-                    Color.Black.copy(alpha = 0.30f),
+        // more. The mesh keeps the sleeve's own lightness now, so a bright
+        // cover needs this underneath the controls; a sleeve that ends dark
+        // leaves a dark screen. The ink's grade, when it asks for one, rides
+        // in the same draw. Turned off, the blur is seen bare.
+        if (overlay) {
+            val black = blackWash()
+            val white = whiteWash()
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        gradedScrimStop(MESH_SCRIM_TOP, black, white),
+                        gradedScrimStop(MESH_SCRIM_BOTTOM, black, white),
+                    ),
                 ),
-            ),
-        )
+            )
+        }
     }
 }
 
@@ -427,12 +745,65 @@ private fun DrawScope.drawMesh(mesh: ArtworkMesh, seamY: Float, alpha: Float) {
     )
 }
 
+/**
+ * The mesh, drawn [shift] pixels higher than it sits.
+ *
+ * The same picture at the same scale: the strip the lift uncovers at the foot
+ * is the texture's own last row, held the way the row above the seam is held,
+ * so nothing is stretched and the wash keeps the artwork's own proportions.
+ */
+private fun DrawScope.drawMeshLifted(
+    mesh: ArtworkMesh,
+    seamY: Float,
+    shift: Float,
+    alpha: Float,
+) {
+    if (alpha <= 0.001f || shift <= 0.5f) return
+    val image = mesh.image
+    val width = size.width.roundToInt()
+    // The mesh itself, from the seam up by the lift.
+    drawImage(
+        image = image,
+        srcOffset = IntOffset.Zero,
+        srcSize = IntSize(image.width, image.height),
+        dstOffset = IntOffset(0, (seamY - shift).roundToInt()),
+        dstSize = IntSize(width, (size.height - seamY).roundToInt()),
+        alpha = alpha,
+        filterQuality = FilterQuality.Low,
+    )
+    // The strip the lift uncovered at the foot: the texture's own last row,
+    // held.
+    drawImage(
+        image = image,
+        srcOffset = IntOffset(0, image.height - 1),
+        srcSize = IntSize(image.width, 1),
+        dstOffset = IntOffset(0, (size.height - shift).roundToInt()),
+        dstSize = IntSize(width, shift.roundToInt()),
+        alpha = alpha,
+        filterQuality = FilterQuality.Low,
+    )
+}
+
 /** Drawn only until an artwork has been read — never a colour anyone chose. */
-private val FallbackBackdrop = Color(0xFF121212)
+internal val FallbackBackdrop = Color(0xFF121212)
 
 /** A screen cannot recover detail discarded here; small is the performance feature. */
 private const val FULL_BLUR_SOURCE_PX = 128
 private const val FULL_BLUR_PASSES = 3
+
+/** One cover's full-cover blur crossfading into the next. */
+private const val FULL_BLUR_FADE_MS = 320
+
+/**
+ * How long between reads of a moving cover for the mesh.
+ *
+ * A hundred milliseconds, which is ten washes a second — what the backdrop
+ * followed at when frames arrived every hundred. With live blur on the frames
+ * come thirty times a second, and reading every one of them would be thirty
+ * full-screen backdrop redraws for a wash that is blurred past the point where
+ * a step between two of them shows.
+ */
+private const val LIVE_READ_GAP_MS = 100L
 
 /** A handful of recent covers; each entry is only 64 KiB at 128x128 ARGB. */
 private val fullBlurCache = object : LinkedHashMap<String, ImageBitmap>(0, 0.75f, true) {
@@ -440,7 +811,7 @@ private val fullBlurCache = object : LinkedHashMap<String, ImageBitmap>(0, 0.75f
 }
 
 /** Three small box passes approximate a broad Gaussian blur at thumbnail scale. */
-private fun ImageBitmap.boxBlurred(passes: Int): ImageBitmap {
+private fun ImageBitmap.boxBlurred(passes: Int, darkTheme: Boolean = false): ImageBitmap {
     val width = width
     val height = height
     if (width < 2 || height < 2) return this
@@ -449,10 +820,32 @@ private fun ImageBitmap.boxBlurred(passes: Int): ImageBitmap {
     val radius = (minOf(width, height) / 12).coerceAtLeast(2)
 
     repeat(passes) {
+        com.music.bitchord.data.PerfCounters.bump(com.music.bitchord.data.PerfCounters.Counter.BLUR_PASS)
         boxBlurPass(source, target, width, height, radius, horizontal = true)
         boxBlurPass(target, source, width, height, radius, horizontal = false)
     }
+    // Dark theme: toned in the same pass over the same pixels, before upload.
+    if (darkTheme) source.darkThemeToned()
     return imageBitmapOf(source, width, height)
+}
+
+/**
+ * A box blur over a square texture — the CPU's stand-in for the GPU's
+ * full-screen one on a moving wash.
+ *
+ * The texture is [MESH_TEX] texels across, so this is a few thousand pixels
+ * of work: a rounding error next to a full-screen `RenderEffect` that has to
+ * be paid for again on every redraw of the screen behind the music.
+ */
+private fun IntArray.boxBlurred(size: Int, radius: Int): IntArray {
+    if (size < 2 || radius < 1) return this
+    var source = this
+    var target = IntArray(source.size)
+    repeat(MESH_TEX_BLUR_PASSES) {
+        boxBlurPass(source, target, size, size, radius, horizontal = true)
+        boxBlurPass(target, source, size, size, radius, horizontal = false)
+    }
+    return source
 }
 
 private fun boxBlurPass(
@@ -494,9 +887,9 @@ private fun boxBlurPass(
 }
 
 /**
- * Meshes already read, keyed by artwork URL — the artwork at a URL cannot
- * change, so reading it twice buys a decode and a downsample for the same
- * answer. Touched from composition and from the resumption of
+ * Meshes already read, keyed by artwork URL and theme (dark tone-maps the mesh) — the artwork
+ * at a URL cannot change, so reading it twice buys a decode and a downsample
+ * for the same answer. Touched from composition and from the resumption of
  * [rememberArtworkMesh]'s effect, both on the main thread, so it needs no lock.
  *
  * Clip frames never land here: the next one for the same URL is a different
@@ -505,6 +898,8 @@ private fun boxBlurPass(
 private val meshCache = object : LinkedHashMap<String, ArtworkMesh>(0, 0.75f, true) {
     override fun removeEldestEntry(eldest: Map.Entry<String, ArtworkMesh>) = size > MESH_CACHE_ENTRIES
 }
+
+private fun meshKey(url: String, darkTheme: Boolean): String = if (darkTheme) "$url#dark" else url
 
 /** A session's worth of covers, at four kilobytes of texture each. */
 private const val MESH_CACHE_ENTRIES = 64
@@ -551,8 +946,38 @@ private const val MESH_GRID = 6
  * is what makes following a clip affordable. It costs about a thousand lerps,
  * off the main thread, and the control points come through untouched, so the
  * artwork's proportions are exactly what they were.
+ *
+ * Sixty-four, not thirty-two: on a moving picture this texture is stretched
+ * across the screen without the GPU's help (see [ArtworkMeshBackdrop]), and
+ * twice the texels is half the size of the step the sampler takes across the
+ * screen. The texture is sixteen kilobytes either way of being uploaded once
+ * a read.
  */
-private const val MESH_TEX = 32
+private const val MESH_TEX = 64
+
+/**
+ * How far the moving picture's texture is blurred before it is uploaded.
+ *
+ * This is the whole of the blur on a moving wash: two texels of it, on a
+ * sixty-four texel texture, which is a wide blur by the time the texture is
+ * stretched over a screen. The GPU's version of the same thing is a
+ * full-screen `RenderEffect` paid for on every redraw of the screen, which is
+ * the reason this exists.
+ */
+private const val MESH_TEX_BLUR_RADIUS = 2
+
+/** Two passes: one is a box, and a box has corners. */
+private const val MESH_TEX_BLUR_PASSES = 2
+
+/**
+ * How dark a frame has to be before it is thrown away.
+ *
+ * Mean luminance on a 0-255 scale, below about five percent. A genuine dark
+ * cover clears it easily — even black sleeves carry noise and compression
+ * artefacts — while the first read after a surface recreation, taken before
+ * the decoder has put anything there, does not.
+ */
+private const val BLACK_FRAME_LUMA = 12L
 
 /**
  * How long the backdrop takes to change colour, whether that is a track skip or
@@ -565,6 +990,21 @@ private const val MESH_TEX = 32
  * a frame actually put it.
  */
 private const val MESH_FADE_MS = 900
+
+/**
+ * The fade for a mesh read off a moving picture.
+ *
+ * Two frames, so that a wash read every thirty-three milliseconds is a
+ * continuous blend of the last two frames rather than a series of jumps, and
+ * so that the wash is never more than a frame or two behind the picture it is
+ * a wash of.
+ *
+ * It used to be a hundred and eighty, which is longer than the gap between
+ * reads: every fade was cut off partway by the next read and restarted, so
+ * the backdrop sat at a fraction of every colour for ever — a wash trailing
+ * the clip by a fifth of a second, which read as the blur being slow.
+ */
+private const val LIVE_MESH_FADE_MS = 60
 
 /**
  * The most rows and columns of [source] that are actually looked at.
@@ -588,8 +1028,18 @@ private const val MESH_SAMPLE = 128
  * A mean per cell, not a quantised swatch: what should sit under the artwork is
  * what a blur of the artwork would leave there, and a blur has no opinion about
  * which colour in the frame was the interesting one.
+ *
+ * [soften] blurs the finished texture on the CPU, which is what stands in for
+ * the GPU's full-screen blur on a moving picture — see [ArtworkMeshBackdrop].
  */
-private fun meshOf(source: ImageBitmap, seed: Int): ArtworkMesh? {
+private fun meshOf(
+    source: ImageBitmap,
+    seed: Int,
+    live: Boolean = false,
+    soften: Boolean = false,
+    darkTheme: Boolean = false,
+    header: Boolean = false,
+): ArtworkMesh? {
     val width = source.width
     val height = source.height
     if (width < 1 || height < 1) return null
@@ -601,39 +1051,73 @@ private fun meshOf(source: ImageBitmap, seed: Int): ArtworkMesh? {
     val rowStep = (height / MESH_SAMPLE).coerceAtLeast(1)
     val colStep = (width / MESH_SAMPLE).coerceAtLeast(1)
 
+    // One read of the whole picture, and everything below is worked out of it.
+    //
+    // It used to be read a row at a time — a hundred and twenty-eight separate
+    // calls into the platform for a frame that is a hundred and twenty-eight
+    // pixels tall — each one crossing into the bitmap and copying a row back.
+    // One call for the whole frame is one crossing.
+    val pixels = IntArray(width * height)
+    source.readPixels(pixels, startX = 0, startY = 0, width = width, height = height)
+
     val cells = rows * cols
     val red = LongArray(cells)
     val green = LongArray(cells)
     val blue = LongArray(cells)
     val count = IntArray(cells)
 
-    // One row at a time, so the scratch buffer is the width of the artwork
-    // rather than the whole of it. A clip frame read whole is megabytes.
-    val line = IntArray(width)
+    var luma = 0L
+    var sampled = 0
     var y = 0
     while (y < height) {
-        source.readPixels(line, startX = 0, startY = y, width = width, height = 1)
         // Flipped as it is read — see the note above.
         val rowBase = ((height - 1 - y) * rows / height) * cols
+        val line = y * width
         var x = 0
         while (x < width) {
             val cell = rowBase + x * cols / width
-            val pixel = line[x]
-            red[cell] += (pixel shr 16) and 0xFF
-            green[cell] += (pixel shr 8) and 0xFF
-            blue[cell] += pixel and 0xFF
+            val pixel = pixels[line + x]
+            val r = (pixel shr 16) and 0xFF
+            val g = (pixel shr 8) and 0xFF
+            val b = pixel and 0xFF
+            red[cell] += r
+            green[cell] += g
+            blue[cell] += b
             count[cell]++
+            // BT.601 luma, carried along with the averages so that the frame
+            // can be judged from the pixels that were read for it.
+            luma += (r * 30 + g * 59 + b * 11) / 100
+            sampled++
             x += colStep
         }
         y += rowStep
     }
 
+    // A frame that is nearly black is nearly always the first read after a
+    // surface recreation, before the decoder has put anything on the surface.
+    //
+    // It is judged here, from the pixels the averages were made of, rather
+    // than by a second read of the same picture: one read of a frame is
+    // already the expensive half of this function, and reading it twice to
+    // answer two questions about it was half the bill.
+    if (live && sampled > 0 && luma / sampled < BLACK_FRAME_LUMA) return null
+
     val grid = IntArray(cells) { cell ->
         val n = count[cell].coerceAtLeast(1)
-        argb((red[cell] / n).toInt(), (green[cell] / n).toInt(), (blue[cell] / n).toInt()).lifted()
+        argb((red[cell] / n).toInt(), (green[cell] / n).toInt(), (blue[cell] / n).toInt())
+            .lifted(darkTheme)
     }
     val texels = grid.rotatedBelowSeam(cols, rows, seed).resampled(cols, rows, MESH_TEX)
-    return ArtworkMesh(imageBitmapOf(texels, MESH_TEX, MESH_TEX))
+    val finished = if (soften) texels.boxBlurred(MESH_TEX, MESH_TEX_BLUR_RADIUS) else texels
+    // The header's band: the sleeve's top rows, in the order they were read
+    // (unflipped), out of the pixels already in hand — no second read.
+    val headerBounds = if (header) {
+        val headerRows = (height * HEADER_BAND_FRACTION).toInt().coerceIn(1, height)
+        bandBounds(pixels, width, headerRows, HEADER_BANDS)
+    } else {
+        null
+    }
+    return ArtworkMesh(imageBitmapOf(finished, MESH_TEX, MESH_TEX), live, headerBounds)
 }
 
 /**
@@ -735,12 +1219,24 @@ private fun argb(red: Int, green: Int, blue: Int): Int =
  * find an edge. Neither touches the *proportions*, which is the whole point of
  * this backdrop: a sleeve that is mostly black stays mostly black.
  */
-private fun Int.lifted(): Int {
+internal fun Int.lifted(darkTheme: Boolean = false): Int {
     val hsl = FloatArray(3).also { ColorUtils.colorToHSL(this, it) }
     hsl[1] = (hsl[1] * MESH_VIBRANCE).coerceAtMost(1f)
     hsl[2] = hsl[2].coerceAtLeast(MESH_FLOOR)
-    return ColorUtils.HSLToColor(hsl)
+    val lifted = ColorUtils.HSLToColor(hsl)
+    // Dark theme: a pale cell is brought down to a dark one of the same hue.
+    return if (darkTheme) darkThemeMeshCell(lifted) else lifted
 }
+
+/**
+ * How much of the sleeve, from its top edge, the header's band covers: the
+ * caption and chevron sit in the top fifth of the screen, which is about the
+ * top third of a full-bleed cover.
+ */
+internal const val HEADER_BAND_FRACTION = 0.35f
+
+/** Two strips, so a bright patch behind either caption line is seen. */
+internal const val HEADER_BANDS = 2
 
 private const val MESH_VIBRANCE = 1.12f
 private const val MESH_FLOOR = 0.045f

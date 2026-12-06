@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -67,7 +68,7 @@ import com.music.bitchord.ui.icons.BitChordIcons
 import java.util.Locale
 
 /**
- * Where a track goes: one of the account's playlists, or a new one.
+ * Where tracks go: one of the account's playlists, or a new one.
  *
  * Two panels in one sheet rather than a sheet that opens a dialog. Creating a
  * playlist here is nearly always in service of adding the track that opened
@@ -75,9 +76,11 @@ import java.util.Locale
  * carries the track with it instead of leaving a new empty playlist behind
  * for the user to add to a second time.
  *
- * [song] is null when the flow started from the Library tab rather than from a
- * track, which is the one case where the header has no track to draw and
- * "New playlist" is the whole point of the sheet.
+ * [tracks] is empty when the flow started from the Library tab rather than
+ * from a track, which is the one case where the header has nothing to draw
+ * and "New playlist" is the whole point of the sheet. It carries more than
+ * one track when the flow started from a release — an album or a playlist
+ * added whole — and the header then draws the release rather than a track.
  *
  * Playlists are ticked rather than picked: one track often belongs in more
  * than one list, and a sheet that closed on the first tap meant opening it
@@ -90,13 +93,23 @@ fun PlaylistPickerSheet(
     onAdd: (List<UserPlaylist>) -> Unit,
     onCreate: (String, PlaylistPrivacy) -> Unit,
     modifier: Modifier = Modifier,
-    song: Song? = null,
+    tracks: List<Song> = emptyList(),
+    /**
+     * The release's own name, when the flow started from one — the header
+     * says what is being added, and a hundred tracks have no name of their
+     * own.
+     */
+    collectionTitle: String? = null,
+    collectionThumbnailUrl: String? = null,
     startCreating: Boolean = false,
 ) {
     var creating by remember { mutableStateOf(startCreating) }
     // By id rather than by value: the list is re-fetched under an open sheet,
     // and a refreshed row must stay ticked.
     var selected by remember { mutableStateOf(emptySet<String>()) }
+    // Find a playlist: narrows the list as it's typed. Ticks on playlists it
+    // hides are kept, so a search can't quietly drop one already chosen.
+    var query by remember { mutableStateOf("") }
 
     if (creating) {
         NewPlaylistForm(
@@ -110,12 +123,22 @@ fun PlaylistPickerSheet(
     }
 
     Column(modifier.fillMaxWidth()) {
-        if (song != null) {
-            SheetTrackHeader(song)
-            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+        when {
+            tracks.size == 1 -> {
+                SheetTrackHeader(tracks.first())
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+            }
+            tracks.size > 1 -> {
+                SheetCollectionHeader(
+                    title = collectionTitle ?: stringResource(R.string.add_to_playlist),
+                    count = tracks.size,
+                    thumbnailUrl = collectionThumbnailUrl,
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+            }
         }
         SheetHeading(
-            stringResource(if (song != null) R.string.add_to_playlist else R.string.your_playlists)
+            stringResource(if (tracks.isNotEmpty()) R.string.add_to_playlist else R.string.your_playlists)
                 .uppercase(Locale.getDefault()),
         )
 
@@ -148,15 +171,24 @@ fun PlaylistPickerSheet(
             )
 
             else -> {
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 6.dp),
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outline,
-                )
+                PlaylistSearchField(query = query, onQueryChange = { query = it })
+                // Filters the list already loaded: no request per keystroke.
+                val shown = remember(playlists, query) { filterPlaylists(playlists, query) { it.title } }
+                if (shown.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.no_playlists_match, query.trim()),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 18.dp),
+                    )
+                }
                 // Capped so a long list can't push the sheet past the screen;
-                // it scrolls inside the sheet instead.
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                    items(playlists, key = { it.playlistId }) { playlist ->
+                // it scrolls inside the sheet instead. Weighted, not filling,
+                // so it is measured after the Add button: with room to spare
+                // it is the same capped list, and when the keyboard takes the
+                // room it is the list that gives way, not the button.
+                LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 320.dp)) {
+                    items(shown, key = { it.playlistId }) { playlist ->
                         val ticked = playlist.playlistId in selected
                         PlaylistRow(
                             playlist = playlist,
@@ -176,16 +208,122 @@ fun PlaylistPickerSheet(
                         .padding(horizontal = 22.dp),
                 ) {
                     Text(
-                        if (selected.isEmpty()) {
-                            stringResource(R.string.add_to_playlist)
-                        } else {
-                            pluralStringResource(R.plurals.add_to_playlists_count, selected.size, selected.size)
+                        when {
+                            selected.isEmpty() -> stringResource(R.string.add_to_playlist)
+                            tracks.size > 1 -> pluralStringResource(
+                                R.plurals.add_tracks_to_playlists_count,
+                                tracks.size,
+                                tracks.size,
+                                selected.size,
+                            )
+                            else -> pluralStringResource(
+                                R.plurals.add_to_playlists_count,
+                                selected.size,
+                                selected.size,
+                            )
                         },
                     )
                 }
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** Find a playlist: the search box over the picker's list. */
+@Composable
+private fun PlaylistSearchField(query: String, onQueryChange: (String) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 22.dp, vertical = 8.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(11.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f)) {
+            if (query.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.find_a_playlist),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onBackground),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (query.isNotEmpty()) {
+            IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(24.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.clear_search),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The header for a release being added whole — an album, a playlist.
+ *
+ * A hundred tracks have no name of their own, so the release's own name and
+ * cover stand in, with the count underneath.
+ */
+@Composable
+private fun SheetCollectionHeader(
+    title: String,
+    count: Int,
+    thumbnailUrl: String?,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AsyncImage(
+            model = thumbnailUrl.artworkAt(ROW_ART_PX),
+            contentDescription = null,
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .thumbnailBorder(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = pluralStringResource(R.plurals.track_count_plural, count, count),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -374,96 +512,6 @@ private fun NewPlaylistForm(
                 .padding(horizontal = 22.dp),
         ) {
             Text(stringResource(R.string.create_playlist))
-        }
-        Spacer(Modifier.height(28.dp))
-    }
-}
-
-/**
- * The rename panel of [BrowseActionsSheet], which swaps itself out for this
- * rather than opening a dialog over itself — same reason the create form lives
- * inside [PlaylistPickerSheet].
- */
-@Composable
-internal fun RenamePlaylistForm(
-    playlist: UserPlaylist,
-    onBack: () -> Unit,
-    onRename: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var name by remember { mutableStateOf(playlist.title) }
-    val focusRequester = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
-
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
-
-    val submit: () -> Unit = {
-        if (name.isNotBlank()) {
-            focusManager.clearFocus()
-            onRename(name)
-        }
-    }
-
-    // The form opens with the keyboard already up, which on a bottom sheet
-    // would otherwise sit over the button the form exists to reach.
-    Column(
-        modifier
-            .fillMaxWidth()
-            .imePadding(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 8.dp, end = 22.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(R.string.back),
-                    tint = MaterialTheme.colorScheme.onBackground,
-                )
-            }
-            Text(
-                text = stringResource(R.string.rename_playlist),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 22.dp, vertical = 16.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(11.dp))
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BasicTextField(
-                value = name,
-                onValueChange = { name = it },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onBackground,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submit() }),
-                modifier = Modifier
-                    .weight(1f)
-                    .focusRequester(focusRequester),
-            )
-        }
-        Button(
-            onClick = submit,
-            enabled = name.isNotBlank() && name != playlist.title,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 22.dp),
-        ) {
-            Text(stringResource(R.string.save_name))
         }
         Spacer(Modifier.height(28.dp))
     }

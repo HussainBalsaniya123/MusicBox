@@ -113,6 +113,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.ui.components.GlassMotion
 import com.music.bitchord.ui.components.GlassSpring
 import com.music.bitchord.ui.components.LocalGlassExport
 import com.music.bitchord.ui.components.backdrop.backdrops.layerBackdrop
@@ -284,6 +285,21 @@ class FloatingTabBarScrollConnection(
     }
 
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        // A vertical scroll moves the content every glass surface samples —
+        // the nav bar's lens, the mini player's — so each of them was paying
+        // a full backdrop re-record on every frame of the scroll. The clock
+        // tells them to hold their captures for the length of it: the lens
+        // stops tracking what passes underneath, and the scroll gets its
+        // frames.
+        //
+        // Its own clock rather than the nav's: the fold below is driven by
+        // this very scroll, and settling the nav clock at the end of the fold
+        // would lift the freeze in the middle of the scroll it exists for.
+        //
+        // Horizontal only is left alone: a shelf carousel moves nothing that
+        // sits behind the glass.
+        if (available.y != 0f) GlassMotion.scroll.moved()
+
         // If behavior is Never, don't change state
         if (inlineBehavior == FloatingTabBarInlineBehavior.Never) {
             return Offset.Zero
@@ -892,19 +908,17 @@ private fun SharedTransitionScope.ExpandedTabs(
                                 },
                                 onHorizontalDrag = { _, delta ->
                                     totalDrag += delta * direction
-                                    val dragOffset = when {
-                                        totalDrag > 0 && currentSelectedTabIndex == scope.tabs.lastIndex ->
-                                            totalDrag * 0.25f
-                                        totalDrag < 0 && currentSelectedTabIndex == 0 ->
-                                            totalDrag * 0.25f
-                                        else -> totalDrag
-                                    }
-                                    pill.dragTo(currentSelectedTabIndex + dragOffset / tabStepPx)
+                                    val dragPosition = tabPillDragPosition(
+                                        selectedIndex = currentSelectedTabIndex,
+                                        dragPx = totalDrag,
+                                        stepPx = tabStepPx,
+                                        lastIndex = scope.tabs.lastIndex,
+                                    )
+                                    pill.dragTo(dragPosition)
 
-                                    val approximateTab =
-                                        (currentSelectedTabIndex + dragOffset / tabStepPx)
-                                            .coerceIn(0f, scope.tabs.lastIndex.toFloat())
-                                            .roundToInt()
+                                    val approximateTab = dragPosition
+                                        .coerceIn(0f, scope.tabs.lastIndex.toFloat())
+                                        .roundToInt()
                                     if (approximateTab != lastHapticTab) {
                                         haptics.play(Haptic.Tick)
                                         lastHapticTab = approximateTab
@@ -1328,3 +1342,35 @@ object FloatingTabBarDefaults {
         expandedElevation = expandedElevation,
     )
 }
+
+/** The furthest, in tab steps, a held pill stretches past the first or last tab. */
+internal const val PILL_EDGE_OVERSHOOT = 0.12f
+
+/**
+ * Where a held selection pill stands, in tab steps, after the finger has
+ * travelled [dragPx] (in tab order) from the tab at [selectedIndex].
+ *
+ * Between the first and last tab the pill follows the finger one to one. Past
+ * either end it stretches with growing resistance and never more than
+ * [PILL_EDGE_OVERSHOOT], so it can't be dragged off the bar however far the
+ * finger goes.
+ */
+internal fun tabPillDragPosition(
+    selectedIndex: Int,
+    dragPx: Float,
+    stepPx: Float,
+    lastIndex: Int,
+): Float {
+    if (stepPx <= 0f || lastIndex < 0) return selectedIndex.toFloat()
+    val raw = selectedIndex + dragPx / stepPx
+    val end = lastIndex.toFloat()
+    return when {
+        raw > end -> end + edgeOvershoot(raw - end)
+        raw < 0f -> -edgeOvershoot(-raw)
+        else -> raw
+    }
+}
+
+/** Eases [past] tab steps beyond an end into at most [PILL_EDGE_OVERSHOOT]. */
+private fun edgeOvershoot(past: Float): Float =
+    PILL_EDGE_OVERSHOOT * past / (past + PILL_EDGE_OVERSHOOT)

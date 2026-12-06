@@ -23,16 +23,6 @@ val localProps = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
-val lastfmApiKey: String = (
-    localProps.getProperty("LASTFM_API_KEY")
-        ?: System.getenv("LASTFM_API_KEY")
-        ?: ""
-    ).trim()
-val lastfmSecret: String = (
-    localProps.getProperty("LASTFM_SECRET")
-        ?: System.getenv("LASTFM_SECRET")
-        ?: ""
-    ).trim()
 
 /*
  * Where Listen Together's party server lives. Not a credential — it is a public
@@ -75,19 +65,22 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.music.bitchord"
+        applicationId = "music.musicbox.com"
         // 26 keeps reach wide; real-time blur (RenderEffect) kicks in on API 31+,
         // Haze falls back to a translucent scrim below that.
         minSdk = 26
         targetSdk = 36
-        versionCode = 75
-        versionName = "2.2.13"
+        versionCode = 135
+        versionName = "3.0.29"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Last.fm credentials are supplied locally and never committed.
-        buildConfigField("String", "LASTFM_API_KEY", "\"${lastfmApiKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-        buildConfigField("String", "LASTFM_SECRET", "\"${lastfmSecret.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        // Strip symbol tables from our own CMake-built .so (ffmpeg/jamesdsp/
+        // analysis/dsd/usb). The big prebuilt libs arrive already stripped.
+        ndk {
+            debugSymbolLevel = "none"
+        }
+
         buildConfigField(
             "String",
             "LISTEN_TOGETHER_SERVER",
@@ -118,8 +111,8 @@ android {
     productFlavors {
         create("dev") {
             dimension = "env"
-            applicationId = "com.dev.bitchord"
-            resValue("string", "app_name", "BitChord Next")
+            applicationId = "music.musicbox.com.dev"
+            resValue("string", "app_name", "MusicBox")
         }
         create("prod") {
             dimension = "env"
@@ -168,6 +161,9 @@ android {
              * `benchmark` build type below before it ships.
              */
             isMinifyEnabled = true
+            // Drop resources no code references (dead drawables, unused locale
+            // variants of drawables, etc.) — pairs with R8 above.
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -200,6 +196,18 @@ android {
             // SMBJ's BouncyCastle and jspecify both ship this descriptor.
             excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         }
+        jniLibs {
+            // Compress .so inside the APK (extractNativeLibs=true) so the
+            // download is far smaller; they are extracted once at install.
+            // The big win is libonnxruntime.so (~27 MB stored -> ~10 MB).
+            useLegacyPackaging = true
+        }
+    }
+    androidResources {
+        // Compress everything aapt would otherwise store raw (fonts, flow
+        // videos, ONNX models). resources.arsc stays aligned/uncompressed
+        // automatically; jniLibs are governed by packaging.jniLibs above.
+        noCompress.clear()
     }
     buildFeatures {
         compose = true
@@ -212,13 +220,52 @@ android {
             isIncludeAndroidResources = true
 
             all {
+                // LIVE_TESTS changes whether the Genius network test runs.
+                // Track it as a task input so Gradle cannot reuse a cached
+                // result when the environment changes.
+                it.inputs.property("liveTests", System.getenv("LIVE_TESTS") ?: "")
+
                 // Conscrypt, which Robolectric loads by JNI during sandbox
                 // setup, publishes no linux-aarch64 build, so on this host the
                 // interaction tests die with UnsatisfiedLinkError before
                 // reaching an assertion. CI is x86_64 and runs them for real.
                 if (System.getProperty("os.arch") in setOf("aarch64", "arm64")) {
                     it.filter.excludeTestsMatching("com.music.bitchord.ui.apple.*InteractionTest")
+                    it.filter.excludeTestsMatching("com.music.bitchord.data.HomeFeedCacheTest")
+                    it.filter.excludeTestsMatching("com.music.bitchord.data.canvas.SpotifyTokenSessionTest")
+                    // These playback/menu tests are Robolectric too. macOS on
+                    // arm has a Conscrypt build and runs them; Linux on arm does not.
+                    if (System.getProperty("os.name").startsWith("Linux")) {
+                        it.filter.excludeTestsMatching("com.music.bitchord.playback.ResolvedLocalPlaylistDataSourceTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.components.menu.AnchoredMenuTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.components.menu.AnchoredItemMenuTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.components.menu.MenuHostTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.components.menu.AppSheetTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.components.menu.AppSheetFocusTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.components.menu.SheetHostTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.components.menu.DialogHostTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.player.PlayerDrawerTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.components.SeenWhenOnScreenTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.components.MenuOpenCostProbe")
+                        it.filter.excludeTestsMatching("com.music.bitchord.SettingsOverDetailTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.SearchFoldOverPageTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.components.MediaDownloadButtonRecomposeTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.RootRecomposeOnPageAppendTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.SflxFetchContentTypeTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.data.sources.mornye.SflxFilesTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.playback.BorrowedSiblingReopenTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.playback.cenc.CencExtractorsFactoryTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.playback.cenc.CencFlacFileTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.playback.cenc.CencReviewCasesTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.player.PlayerPanelRotationTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.screens.SettingsScrollRestoreTest")
+                        it.filter.excludeTestsMatching("com.music.bitchord.ui.screens.ArtistPageInteractionTest")
+                    }
                 }
+                // MenuOpenCostProbe runs only with MENU_PROBE=1, and Gradle
+                // doesn't track the environment: without this, a run that
+                // skipped it stays up to date when the flag is turned on.
+                it.inputs.property("menuProbe", System.getenv("MENU_PROBE") ?: "")
             }
 
             // Unit tests run against a stub android.jar whose methods throw
@@ -235,7 +282,67 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        // Lambdas as classes, not invokedynamic.
+        //
+        // Kotlin 2.3 compiles a lambda literal into an invokedynamic whose
+        // call site carries every captured value as a stack argument. The
+        // AppRootBox content lambda inside MainActivity.kt captures 252
+        // values, so the call site has 255 arguments and dex has to encode
+        // them as one invoke-direct/range — a register window of 256 words.
+        // The window's size lives in one byte, 256 wraps to 0, and ART reads
+        // that as "no arguments at all" and rejects the whole class:
+        //
+        //   VerifyError: Verifier rejected class com.music.bitchord.MainActivityKt
+        //   [0xFFFFFFFF] invalid arg count (0) in invoke-direct/range
+        //
+        // A class-based lambda keeps the captured values in a constructor
+        // (252 arguments) and passes the lambda's own parameters to invoke()
+        // instead, so the widest call is 253 words and fits. The flag costs a
+        // little indirection and buys back the crash.
+        freeCompilerArgs.add("-Xlambdas=class")
     }
+}
+
+/*
+ * Two guards on the compiled classes, run after every Kotlin compile of every
+ * variant (dev and prod; debug, release and benchmark), so the shipping
+ * prodRelease and the devDebug that pull-request CI builds are both checked.
+ * The wiring is gradle/class-checks.gradle.kts, shared with :sharedUi and
+ * :desktopApp.
+ *
+ * dex keeps the size of a call's register window in one byte, so a call
+ * cannot pass more than 255 words. A constructor with 254 arguments needs
+ * 255 of them — the object itself and the arguments — and is the most a
+ * dex can carry. One argument more and the count wraps to zero, the class
+ * is refused at launch, and nothing in the build says so. Kotlin does not
+ * object: the limit is dex's, and dex is not the compiler. The lambdas that
+ * capture the most are the ones to watch, and a capture set grows by one
+ * every time a local is added to a big composable.
+ *
+ * The JVM's own limit is the other one a big composable runs into: 65,535
+ * bytes of bytecode per method. A composable is one method however long its
+ * source is, so it creeps up on an ordinary change and then the compiler
+ * stops with a MethodTooLargeException (OVERHAUL_PLAN.md has one, in
+ * BitChordApp). A method over 32,000 bytes — about half the limit, the target
+ * issue #5 set — fails the build while there is still room to split it calmly.
+ */
+extra["classChecks"] = listOf("dev", "prod").flatMap { flavor ->
+    listOf("debug", "release", "benchmark").map { type ->
+        val variant = flavor + type.replaceFirstChar { it.uppercase() }
+        "compile${variant.replaceFirstChar { it.uppercase() }}Kotlin" to "tmp/kotlin-classes/$variant"
+    }
+}.toMap()
+apply(from = rootProject.file("gradle/class-checks.gradle.kts"))
+// The names these checks have always had: the dev release classes.
+tasks.register("checkConstructorWidths") {
+    group = "verification"
+    description = "Fails if a constructor in the dev release classes is wider than dex can call."
+    dependsOn("checkConstructorWidthsDevReleaseKotlin")
+}
+tasks.register("checkMethodSizes") {
+    group = "verification"
+    description = "Fails if a method in the dev release classes is over 32,000 bytes."
+    dependsOn("checkMethodSizesDevReleaseKotlin")
 }
 
 /*
@@ -272,9 +379,61 @@ val newPipeExtractorStripped = tasks.register<org.gradle.api.tasks.bundling.Jar>
     }
 }
 
+/**
+ * The Android framework jars Robolectric runs the tests against.
+ *
+ * Left to itself, Robolectric downloads these (~150 MB each) from Maven
+ * Central at test time, on its own HTTP client with no retries and outside
+ * Gradle's cache. On a fresh CI runner, whichever test class reaches the
+ * sandbox first fails every one of its tests if that download drops
+ * (AssertionError at MavenArtifactFetcher). Gradle resolves the jars instead,
+ * with its own retries and the cache that setup-gradle restores, and the tests
+ * run Robolectric offline against them.
+ *
+ * Two jars, because Robolectric needs two: the SDK a test runs on (every test
+ * pins `@Config(sdk = [34])`), and the newest SDK it knows (35 for 4.14.1;
+ * targetSdk is clamped to it), which it uses to parse the app's own package.
+ * The versions are what Robolectric 4.14.1 maps those SDKs to (its
+ * DefaultSdkProvider). Bump them together with Robolectric, and add one for
+ * any new SDK a test pins. A missing jar fails the test at once and names the
+ * file. Nothing is downloaded behind your back.
+ */
+// One configuration per jar: they are two versions of one module, and a
+// single configuration would resolve the conflict down to the newer one.
+val robolectricAndroidAll = listOf(
+    "14-robolectric-10818077-i7",
+    "15-robolectric-12650502-i7",
+).map { version ->
+    configurations.create("robolectricAndroidAll-$version") {
+        isTransitive = false
+        isCanBeConsumed = false
+    }.also { dependencies.add(it.name, "org.robolectric:android-all-instrumented:$version") }
+}
+// Robolectric looks for the jars by their Maven file names in one directory,
+// and Gradle's cache keeps each version in a directory of its own.
+val robolectricAndroidAllDir = layout.buildDirectory.dir("robolectric-android-all")
+val syncRobolectricAndroidAll = tasks.register<Sync>("syncRobolectricAndroidAll") {
+    from(robolectricAndroidAll)
+    into(robolectricAndroidAllDir)
+}
+tasks.withType<Test>().configureEach {
+    // The jars' content is an input, but their path isn't: an absolute path
+    // would make the test result machine-specific.
+    inputs.files(syncRobolectricAndroidAll).withPathSensitivity(PathSensitivity.NONE)
+        .withPropertyName("robolectricAndroidAll")
+    val dir = robolectricAndroidAllDir
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+        listOf(
+            "-Drobolectric.offline=true",
+            "-Drobolectric.dependency.dir=${dir.get().asFile.absolutePath}",
+        )
+    })
+}
+
 dependencies {
     implementation(project(":shared"))
     implementation(project(":sharedUi"))
+    implementation(project(":audio:decent-usb-audio-driver"))
 
     // ---- Compose (Material 3) ----
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
@@ -297,6 +456,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     // ProcessLifecycleOwner: whether the app is on screen, for the open-app count.
     implementation("androidx.lifecycle:lifecycle-process:2.8.7")
+    // The scheduled retry behind the durable scrobble queue; see ScrobbleRetry.
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
@@ -306,6 +467,9 @@ dependencies {
     implementation("androidx.media3:media3-session:1.11.0")
     implementation("androidx.media3:media3-common:1.11.0")
     implementation("androidx.media3:media3-datasource-okhttp:1.11.0")
+    // The lyrics share's video: a canvas clip, blurred, with the card laid over it.
+    implementation("androidx.media3:media3-transformer:1.11.0")
+    implementation("androidx.media3:media3-effect:1.11.0")
     // Audio is progressive, but Apple serves its motion artwork as HLS — this
     // is what lets the animated sleeve play it. See CanvasArtworkPlayer.
     implementation("androidx.media3:media3-exoplayer-hls:1.11.0")
@@ -317,6 +481,10 @@ dependencies {
     // progressive, and the extractors try to sniff XML as audio
     // (ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED). See withResolvedStreamType.
     implementation("androidx.media3:media3-exoplayer-dash:1.11.0")
+    // The lyrics share turns the card into an MP4: the animated card is a
+    // bitmap overlay, composited over a still backdrop by the Transformer.
+    implementation("androidx.media3:media3-transformer:1.11.0")
+    implementation("androidx.media3:media3-effect:1.11.0")
     // FFmpeg audio decoding for what the phone has no decoder of its own for:
     // ALAC on every phone, and AC-4, E-AC-3 / AC-3 (Dolby Atmos music),
     // TrueHD and DTS on phones without Dolby or DTS licensed in. Added as the
@@ -413,6 +581,9 @@ dependencies {
     implementation("androidx.mediarouter:mediarouter:1.8.1")
 
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for the signed-session JVM tests; the stub android.jar
+    // silently discards fields, which is not a test of the request contract.
+    testImplementation("org.json:json:20240303")
     // A real HTTP server for the addon tests. The addon protocol is entirely
     // "what does this app send, and what does it do with what comes back", and
     // a hand-rolled fake of the client would be a test of the fake. Pinned to
@@ -423,12 +594,17 @@ dependencies {
     // were dead shipped twice before anything noticed. Robolectric runs the
     // real tree on the JVM; it needs Conscrypt's native lib, which is x86_64
     // only, so these are skipped on aarch64 hosts (see testOptions).
+    // Bumping this? Bump robolectricAndroidAll with it.
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation(composeBom)
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    // A self-signed certificate for the loopback server in
+    // SflxDecryptedPlaybackTest: the app's network policy refuses cleartext,
+    // and the test should not loosen it. Pinned to the runtime's OkHttp.
+    androidTestImplementation("com.squareup.okhttp3:okhttp-tls:5.3.2")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
 }
 

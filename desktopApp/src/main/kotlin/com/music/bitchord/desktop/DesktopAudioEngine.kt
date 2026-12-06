@@ -4,11 +4,13 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AutomixPerformanceMode
 import com.music.bitchord.data.settings.MixBlend
 import com.music.bitchord.data.settings.SmartAnalysis
+import com.music.bitchord.data.settings.SmartTrackFacts
 import com.music.bitchord.data.settings.TrackAnalysisState
 import com.music.bitchord.data.settings.TransitionWindow
 import com.music.bitchord.playback.EqCurve
 import com.music.bitchord.playback.TransitionFilter
 import com.music.bitchord.playback.smart.CrossfadeMode
+import com.music.bitchord.playback.smart.TrackAnalysis
 import com.music.bitchord.playback.smart.TransitionPlan
 import com.music.bitchord.playback.smart.TransitionStyle
 import com.music.bitchord.playback.smart.TransitionTrackInfo
@@ -483,6 +485,7 @@ class DesktopPlaybackEngine(
         nextLocalStream = local
         // Measured on YouTube Opus (or the file) whatever will end up serving it, so Automix has
         // its analysis without anything being fetched from the source that will play it.
+        // Not a video-origin row, the same rule Android's crossfade controller applies.
         if (automixEnabled && !song.isVideoOrigin) {
             analyzer.request(song, local, song.durationText.durationSeconds())
         }
@@ -1309,7 +1312,10 @@ class DesktopPlaybackEngine(
         val next = upcoming
         // A track held back from read-ahead has no decoder yet, but is measured all the same.
         val held = if (next == null) nextSong else null
-        if (track.song.isVideoOrigin || next?.song?.isVideoOrigin == true || held?.isVideoOrigin == true) return
+        val upcomingSong = next?.song
+        // Video-origin rows are not measured, the same rule Android's crossfade
+        // controller applies before it asks for an analysis.
+        if (track.song.isVideoOrigin || upcomingSong?.isVideoOrigin == true || held?.isVideoOrigin == true) return
         requestAnalysis(track)
         next?.let(::requestAnalysis)
         held?.let { analyzer.request(it, nextLocalStream, it.durationText.durationSeconds()) }
@@ -1442,10 +1448,38 @@ class DesktopPlaybackEngine(
     }
 
     /** Both halves of the next transition, for the player's Automix line. */
-    private fun analysisStatus(track: Track): SmartAnalysis = SmartAnalysis(
-        current = analyzer.stateFor(track.song.videoId),
-        next = analyzer.stateFor(upcoming?.song?.videoId ?: nextSong?.videoId.orEmpty()),
-    )
+    private fun analysisStatus(track: Track): SmartAnalysis {
+        val nextId = upcoming?.song?.videoId ?: nextSong?.videoId.orEmpty()
+        val currentState = analyzer.stateFor(track.song.videoId)
+        val nextState = analyzer.stateFor(nextId)
+        return SmartAnalysis(
+            current = currentState,
+            next = nextState,
+            currentFacts = factsOf(analyzer.analysisFor(track.song.videoId), currentState),
+            nextFacts = factsOf(analyzer.analysisFor(nextId), nextState),
+            plannedBars = (activePlan?.transitionBeats ?: 0) / 4,
+            style = activePlan?.transitionStyle?.name.orEmpty(),
+        )
+    }
+
+    /**
+     * What one side of the pair has measured, for the stats line.
+     *
+     * A track with no usable result reports nothing rather than a zero: a
+     * tempo of zero is not a tempo of nought beats per minute.
+     */
+    private fun factsOf(
+        analysis: TrackAnalysis,
+        state: TrackAnalysisState,
+    ): SmartTrackFacts {
+        if (!analysis.isUsable) return SmartTrackFacts(state = state)
+        return SmartTrackFacts(
+            state = state,
+            bpm = analysis.bpm.takeIf { it > 0.0 } ?: 0.0,
+            key = analysis.key.trim(),
+            confidence = analysis.beatConfidence.coerceIn(0.0, 1.0),
+        )
+    }
 
     private fun maybeStartCrossfade(track: Track, positionMs: Long) {
         val incoming = upcoming

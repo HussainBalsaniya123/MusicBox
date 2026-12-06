@@ -2,7 +2,7 @@
 
 <br/>
 
-<img src="LOGO.png" alt="Auris app icon" width="250" />
+<img src="Logo.png" alt="Auris app icon" width="160" />
 
 # Auris
 
@@ -10,14 +10,13 @@
 
 <br/>
 
-[![Latest release](https://img.shields.io/github/v/release/OreoMuncher45/BitChordNext?style=for-the-badge&labelColor=0d1117)](https://github.com/OreoMuncher45/BitChordNext/releases)
-[![License](https://img.shields.io/github/license/OreoMuncher45/BitChordNext?style=for-the-badge&labelColor=0d1117)](https://github.com/OreoMuncher45/BitChordNext/blob/main/LICENSE)
-[![Downloads](https://img.shields.io/github/downloads/OreoMuncher45/BitChordNext/total?style=for-the-badge&labelColor=0d1117)](https://github.com/OreoMuncher45/BitChordNext/releases)
+[![Latest release](https://img.shields.io/github/v/release/OreoMuncher45/Auris?style=for-the-badge&labelColor=0d1117)](https://github.com/OreoMuncher45/Auris/releases)
+[![License](https://img.shields.io/github/license/OreoMuncher45/Auris?style=for-the-badge&labelColor=0d1117)](https://github.com/OreoMuncher45/Auris/blob/main/LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/OreoMuncher45/Auris/total?style=for-the-badge&labelColor=0d1117)](https://github.com/OreoMuncher45/Auris/releases)
 
 <br/>
-<img src="BANNER.png" alt="Auris app icon" width="500" />
 
-[**Features**](#features) · [**Sources & addons**](#sources--addons) · [**Download**](#download) · [**Build from source**](#build-from-source) · [**Support**](#support) · [**Credits & license**](#credits--license)
+[**Features**](#features) · [**Sources**](#sources) · [**Download**](#download) · [**Build from source**](#build-from-source) · [**Support**](#support) · [**Credits & license**](#credits--license)
 
 </div>
 
@@ -31,11 +30,14 @@
 
 ## What Auris is
 
-A free Android music player built around **lossless-first playback**. It plays your local library, YouTube Music, and optional lossless addons, with the same library, downloads, lyrics, scrobbling and Discord presence you expect from a modern player.
+A free Android music player built around **lossless-first playback**. It plays your local library, YouTube Music, and sources you add yourself, with the same library, downloads, lyrics, scrobbling and Discord presence you expect from a modern player.
 
 Android only. No ads, no telemetry, no account required, no "Pro" tier.
 
 ## Features
+
+### Audio engine
+- **JamesDSP** — reverb, bass boost, stereo width, tube warmth and a safety limiter, by **James Fung**, running inside the app's own playback stream. Used with permission; GPL-licensed, with its source and notices shipped in the app.
 
 ### Interface
 - **Apple Music–style layout** — full-bleed Now Playing, large artwork, and a seeded palette that follows the current cover.
@@ -46,7 +48,7 @@ Android only. No ads, no telemetry, no account required, no "Pro" tier.
 ### Listening
 - **Flow** — an endless personal mix that unlocks at 16 favourites, trains on skips and bans, refreshes hourly, survives restarts, and never autoplays until you press play.
 - **Classipod** — a full iPod Classic theme with click-wheel navigation and Cover Flow.
-- **Automix V2** — DJ-style transitions with beat locking, entrance rescoring and vocal gating.
+- **Automix** — BitChord's DJ-style transitions: beat-matched, phrase-aware blends and loop mixes, timed from an on-device beat and vocal analysis.
 - **Sing** — karaoke mode that turns the lead vocal down so you can sing over the track.
 - **Honest lossless numbers** — stats and Discord presence report the decoded PCM rate (1411 / 4608 kbps), never a container guess.
 - **AI badge with strict mode** — flags AI-generated uploads and can skip them.
@@ -57,13 +59,20 @@ Android only. No ads, no telemetry, no account required, no "Pro" tier.
 - **Save cover art** from any song menu.
 - **Replay** appears in Library through a Customisation toggle instead of taking over Home.
 
-## Sources & addons
+## Credits
 
-Auris ranks sources itself: your addons first, then JioSaavn if you opt in, then YouTube Music as the fallback. Each addon has a health check and reports stream refusals on its own row instead of failing silently.
+- **JamesDSP** — the native audio engine (reverb, bass boost, stereo width, tube warmth, limiter), by **James Fung**, used with permission. GPL-licensed; its source and notices ship with the app.
+
+## Sources
+
+Auris ranks sources itself: the ones you add first, then JioSaavn if you opt in, then YouTube Music as the fallback. Every row has a health check and reports stream refusals instead of failing silently.
+
+
+**Anything you add yourself stays yours**: it is listed under its own name or host, and it can always be deleted — including links that happen to speak a built-in protocol. Adding a source never creates a second "Auris" row.
 
 ## Download
 
-Grab the latest signed APK from the [Releases](https://github.com/OreoMuncher45/BitChordNext/releases) page. Current build: **2.2.17** (`versionCode 79`, package `com.dev.bitchord`).
+Grab the latest signed APK from the [Releases](https://github.com/OreoMuncher45/Auris/releases) page. Current build: **2.2.20** (`versionCode 82`, package `com.dev.bitchord`).
 
 | APK | Use it for |
 |---|---|
@@ -86,13 +95,13 @@ This fork is developed for Android. The desktop and backend trees remain upstrea
 ./gradlew :app:assembleDevRelease     # minified, R8-optimised release build
 ```
 
-A signed, installable release APK is produced by the **Flow Debug APK** workflow (Actions → Run workflow). It signs with the fork's stable key so it updates over previous installs. Last.fm credentials are optional and read from `local.properties`; scrobbling stays unavailable until they are provided.
+A signed, installable release APK is produced by the **Flow Debug APK** workflow (Actions → Run workflow). It signs with the fork's stable key so it updates over previous installs. ListenBrainz scrobbling is configured in the app's account settings.
 
 ## Support
 
 Auris is free and open source, and it is staying that way. A star, a bug report or a pull request is appreciated as much as a donation.
 
-- [Discord](https://discord.gg/8VnWqcuzqg) · [Reddit](https://reddit.com/r/BitChordNext) · [Issues](https://github.com/OreoMuncher45/BitChordNext/issues) · [Patreon](https://www.patreon.com/cw/crimsanity)
+- [Discord](https://discord.gg/8VnWqcuzqg) · [Reddit](https://reddit.com/r/BitChordNext) · [Issues](https://github.com/OreoMuncher45/Auris/issues)
 
 | Asset | Address |
 |---|---|
@@ -119,8 +128,8 @@ u1z9k30yyvy63f5w0jypt02kvvw6dcpcgprlhzmsgc57mw6qc8rtuc5tfd9ny4atqhr448udexhkuc8x
 ## Credits & license
 
 - **BitChord** by [kushagra](https://github.com/kushagrasinghx) — the app this fork is built on. If you redistribute Auris, keep that credit.
-- **JamesDSP** by [James Fung](https://github.com/james34602/JamesDSPManager)
-- Everyone whose libraries and community services make the addons possible.
+- **Zenith** by [rezapranata089-bit](https://github.com/rezapranata089-bit/Zenith), a fellow GPL-3.0 fork of BitChord: the unified mini/full player panel is ported from it.
+- Everyone whose libraries and community services make the sources possible.
 - Third-party components and their licences are listed in [NOTICE](NOTICE).
 
 Auris is free software under the **GNU General Public License v3.0**. You may use, study, share and modify it, including commercially, but any distribution must keep this credit and ship the corresponding source under the same licence. See [LICENSE](LICENSE).

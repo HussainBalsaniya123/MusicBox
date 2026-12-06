@@ -23,6 +23,8 @@ import com.music.bitchord.R
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.stats.ReplaySummary
+import com.music.bitchord.ui.components.TextScript
+import com.music.bitchord.ui.components.detectScript
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -406,11 +408,11 @@ private fun drawHeader(
     val brand = type.heading(46f, 0xE6FFFFFF.toInt()).apply {
         textAlign = Paint.Align.RIGHT
     }
-    canvas.drawText("BitChord", POSTER_W - MARGIN, 132f, brand)
+    canvas.drawText("MusicBox", POSTER_W - MARGIN, 132f, brand)
     // The mark, to the left of the word, exactly as the story header and the
     // card carry it. Without it the one artefact of this app that ends up in
     // somebody else's chat was the only place the logo didn't appear.
-    val wordWidth = brand.measureText("BitChord")
+    val wordWidth = brand.measureText("MusicBox")
     drawLogo(canvas, context, POSTER_W - MARGIN - wordWidth - LOGO_GAP, 132f)
 
     val credit = listOfNotNull(
@@ -692,16 +694,15 @@ private fun drawRuns(
 }
 
 /**
- * The BitChord mark, baseline-aligned with the word beside it.
+ * The Auris note mark, baseline-aligned with the word beside it.
  *
- * The same vector the app draws everywhere, tinted and given bounds rather than
- * rasterised to a PNG first — a vector drawable renders into an ordinary canvas
- * on every version this app supports, so there is nothing to be gained by
- * keeping a second copy of the logo around at a fixed size.
+ * The same bitmap the app draws everywhere, tinted and given bounds rather than
+ * kept at a fixed size. It is a single portrait note, so the bounds keep its
+ * 367 x 512 aspect rather than the old landscape wordmark's shape.
  */
 internal fun drawLogo(canvas: Canvas, context: Context, right: Float, baseline: Float) {
     val logo = runCatching {
-        ResourcesCompat.getDrawable(context.resources, R.drawable.ic_logo, null)
+        ResourcesCompat.getDrawable(context.resources, R.drawable.ic_note, null)
     }.getOrNull() ?: return
     val left = right - LOGO_W
     val top = baseline - LOGO_H
@@ -732,6 +733,23 @@ internal class Fonts(context: Context) {
     private val semibold = font(context, R.font.sf_pro_display_semibold) ?: Typeface.DEFAULT_BOLD
     private val regular = font(context, R.font.sf_pro_display_regular) ?: Typeface.DEFAULT
 
+    // The app's own faces for the scripts it sets: Urdu in its bundled nastaliq
+    // and Arabic in its naskh, the same two the player's lyrics panel uses. The
+    // face a run of text is written in is asked for by [scriptOf].
+    private val urdu = font(context, R.font.auris_urdu)
+    private val arabic = font(context, R.font.auris_arabic)
+
+    /**
+     * The face [text] is written in when it is not Latin, or null to keep the
+     * caller's own. A shared verse in Urdu is then set in nastaliq and reads as
+     * Urdu, rather than as a naskh face that breaks its joined letters apart.
+     */
+    fun scriptOf(text: String): Typeface? = when (detectScript(text)) {
+        TextScript.Urdu -> urdu
+        TextScript.Arabic -> arabic
+        TextScript.Latin -> null
+    }
+
     fun heading(size: Float, color: Int) = paint(heavy, size, color)
 
     fun body(size: Float, color: Int, bold: Boolean = false) =
@@ -751,9 +769,14 @@ internal class Fonts(context: Context) {
         runCatching { ResourcesCompat.getFont(context, id) }.getOrNull()
 }
 
-internal suspend fun loadBitmap(context: Context, url: String): Bitmap? = runCatching {
+internal suspend fun loadBitmap(context: Context, url: String, at: Int = CARD_ART_PX): Bitmap? = runCatching {
     val request = ImageRequest.Builder(context)
-        .data(url.artworkAt(CARD_ART_PX))
+        .data(url.artworkAt(at))
+        // The same size the URL asks for. A remote cover already arrives at
+        // it; a local one (content://…, no size in its address) has nothing
+        // else to bound it, and Coil decodes a request with no target at the
+        // file's full size: a 3000px embedded cover was 36 MB per card.
+        .size(at)
         // Palette needs pixel access, and a hardware bitmap cannot be drawn
         // into a software canvas at all — which is the whole of this file.
         .allowHardware(false)
@@ -767,8 +790,8 @@ private const val POSTER_H = 1920
 
 private const val MARGIN = 72f
 
-/** The mark's drawn size. 730×484 in the vector, so this keeps its proportions. */
-private const val LOGO_W = 66f
+/** The mark's drawn size. The note is 367x512, so this keeps its proportions. */
+private const val LOGO_W = 32f
 private const val LOGO_H = 44f
 private const val LOGO_GAP = 20f
 

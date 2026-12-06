@@ -1,5 +1,7 @@
 package com.music.bitchord.ui.screens
 
+import com.music.bitchord.ui.components.ConfirmationAlert
+import com.music.bitchord.ui.components.menu.HostedSheet
 import android.content.Intent
 import android.text.format.DateFormat
 import android.widget.Toast
@@ -53,7 +55,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -95,6 +96,7 @@ import com.music.bitchord.data.listentogether.PartyActivity
 import com.music.bitchord.data.listentogether.PartyMember
 import com.music.bitchord.data.listentogether.ServerConnectionState
 import com.music.bitchord.data.listentogether.ServerUrlError
+import com.music.bitchord.ui.rememberIsForeground
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -160,17 +162,13 @@ fun ListenTogetherScreen(
     var pendingServerSwitchInvite by remember { mutableStateOf<Pair<String, String>?>(null) }
     var sheet by remember { mutableStateOf<PartySheet?>(null) }
 
-    // Hoisted so a sheet can be *animated* away rather than dropped out of the
-    // composition, which is the only way one sheet can hand over to another:
-    // see the invite that follows a create.
-    val sheetState = rememberModalBottomSheetState()
-
     /**
      * Hands the create sheet over to the invite sheet, with the party page
      * visible in between.
      *
      * Three separate things, and the order is the whole point. The create sheet
-     * is *animated* down rather than dropped out of the composition, because
+     * is *animated* down (the app's sheet plays its exit when let go) rather
+     * than swapped in place, because
      * swapping one sheet's contents for another's under a drawer that never
      * moved is a swap, and a swap is the one thing that does not read as a new
      * sheet arriving. Then a beat with nothing over the page at all: what is
@@ -179,9 +177,9 @@ fun ListenTogetherScreen(
      * then the invite, from a fresh mount, so it slides.
      */
     val showInviteAfterCreate: suspend () -> Unit = {
-        runCatching { sheetState.hide() }
         sheet = null
-        delay(INVITE_SHEET_DELAY_MS)
+        // The create sheet's own exit, then the beat with nothing over the page.
+        delay(SHEET_EXIT_MS + INVITE_SHEET_DELAY_MS)
         // A second is long enough to have gone and opened something else in,
         // and being interrupted by a drawer nobody asked for is worse than not
         // being offered the link.
@@ -190,12 +188,13 @@ fun ListenTogetherScreen(
 
     /** The invite URL for a code, pointing at whichever server holds the party. */
     val inviteLinkFor: (String) -> String = { partyCode ->
-        val host = ListenTogether.activePartyServerBase()
-        if (host == null || host == ListenTogether.defaultServer) {
-            JamInviteLink.url(partyCode, null)
-        } else {
-            JamInviteLink.url(partyCode, host)
-        }
+        val host = ListenTogether.activePartyServerBase() ?: ListenTogether.effectiveIdleServerBase()
+        // The server's own invite page, not a marketing page: it is the
+        // party server that answers /invite/<CODE> with a "Join Party in
+        // BitChord" button carrying the code and the server it belongs to.
+        // A page that only shows the code loses the server on the way, and
+        // the party then reads as ended on the wrong server.
+        JamInviteLink.url(partyCode, host)
     }
 
     /** The system chooser, with the link and the spoken-aloud code together. */
@@ -278,83 +277,47 @@ fun ListenTogetherScreen(
 
     pendingServerSwitchInvite?.let { (codeToJoin, serverToSet) ->
         val isSwitchToOfficial = serverToSet.isBlank()
-        AlertDialog(
-            onDismissRequest = {
+        ConfirmationAlert(
+            title = stringResource(
+                if (isSwitchToOfficial) {
+                    R.string.listen_together_official_server_dialog_title
+                } else {
+                    R.string.listen_together_custom_server_dialog_title
+                },
+            ),
+            description = if (isSwitchToOfficial) {
+                stringResource(R.string.listen_together_official_server_dialog_message, codeToJoin)
+            } else {
+                stringResource(R.string.listen_together_custom_server_dialog_message, serverToSet, codeToJoin)
+            },
+            confirmLabel = stringResource(R.string.listen_together_custom_server_switch_and_join),
+            onConfirm = {
+                val toJoin = codeToJoin
+                val toSet = serverToSet
+                pendingServerSwitchInvite = null
+                // Same next step as any other invite: the confirm sheet, not
+                // an immediate join. This dialog is only consent to talk to a
+                // different server at all.
+                openPartyPreview(toJoin, toSet.ifBlank { ListenTogether.defaultServer })
+                onInviteHandled()
+            },
+            onDismiss = {
                 pendingServerSwitchInvite = null
                 onInviteHandled()
             },
-            title = {
-                Text(
-                    stringResource(
-                        if (isSwitchToOfficial) {
-                            R.string.listen_together_official_server_dialog_title
-                        } else {
-                            R.string.listen_together_custom_server_dialog_title
-                        }
-                    ),
-                    style = MaterialTheme.typography.titleLarge,
-                )
-            },
-            text = {
-                Text(
-                    if (isSwitchToOfficial) {
-                        stringResource(R.string.listen_together_official_server_dialog_message, codeToJoin)
-                    } else {
-                        stringResource(
-                            R.string.listen_together_custom_server_dialog_message,
-                            serverToSet,
-                            codeToJoin,
-                        )
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val toJoin = codeToJoin
-                        val toSet = serverToSet
-                        pendingServerSwitchInvite = null
-                        // Same next step as any other invite: the confirm
-                        // sheet, not an immediate join. This dialog is only
-                        // consent to talk to a different server at all.
-                        openPartyPreview(toJoin, toSet.ifBlank { null })
-                        onInviteHandled()
-                    },
-                ) {
-                    Text(
-                        stringResource(R.string.listen_together_custom_server_switch_and_join),
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        pendingServerSwitchInvite = null
-                        onInviteHandled()
-                    },
-                ) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-            containerColor = MaterialTheme.colorScheme.surface,
         )
     }
 
     sheet?.let { open ->
-        ModalBottomSheet(
-            onDismissRequest = {
+        HostedSheet(
+            onDismiss = {
                 sheet = null
                 // Closed with the message unread is still read: leaving it set
                 // would surface it on the page underneath, as a line about a
                 // sheet that is no longer there.
                 failure = null
             },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.background,
-        ) {
+        ) { _ ->
             when (open) {
                 PartySheet.Create -> CreatePartySheet(
                     avatarUrl = ListenTogether.myAvatarUrl(),
@@ -692,6 +655,9 @@ private fun ServerConnectionLine(connection: ServerConnectionState) {
  * Long enough to be a page that was arrived at rather than a frame that flashed
  * past, short enough that nobody has started reading the member list yet.
  */
+/** How long the app's sheet takes to go (see AppSheet's exit). */
+private const val SHEET_EXIT_MS = 220L
+
 private const val INVITE_SHEET_DELAY_MS = 1_000L
 
 /** The six cells of [PartyCodeField], and the Join button under them. */
@@ -953,7 +919,11 @@ private fun NowPlayingInTheParty(state: ListenTogether.State) {
     val track = state.playback.track
     var positionMs by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(state.playback.seq, state.playback.isPlaying) {
+    val foreground = rememberIsForeground()
+    LaunchedEffect(state.playback.seq, state.playback.isPlaying, foreground) {
+        // A composition outlives the activity being stopped, so without this
+        // the playhead kept ticking four times a second in a pocket.
+        if (!foreground) return@LaunchedEffect
         while (true) {
             positionMs = ListenTogether.partyPositionMs() ?: 0L
             delay(250)

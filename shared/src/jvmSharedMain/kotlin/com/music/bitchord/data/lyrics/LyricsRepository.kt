@@ -19,6 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
  *
  *  - [LrcRed] — Apple Music TTML filed by ISRC, and the catalogue
  *    [BiniLyrics] itself answers from.
+ *  - [Extension][LyricsSource.EXTENSION] — an installed `.sflx` extension
+ *    that can answer lyrics, asked through the host.
  *  - [BetterLyrics], [PaxSenix] and [BiniLyrics] — Apple Music TTML,
  *    per-syllable, from three independent hosts so one having a bad day
  *    doesn't cost the timing.
@@ -76,13 +78,15 @@ object LyricsRepository {
      * missing from it (an upgrade that added one after the order was last
      * saved) falls in after everything named, in [LyricsSource]'s own order.
      *
-     * [prioritizeSyllableSync] decides what happens once *something* has come
-     * back: off, the highest-priority source's own answer is taken as-is,
+     * [prioritizeSyllableSync] decides what happens once something timed has
+     * come back: off, the highest-priority timed answer is taken as-is,
      * word-synced or not — priority is priority, and second-guessing it with
      * more network calls after it has already answered is not what "first"
      * was supposed to mean. On, a merely line-synced answer is kept only as a
      * fallback, and the search keeps going through the rest of [order] for a
-     * word-synced one, taking the top-priority source that has one.
+     * word-synced one, taking the top-priority source that has one. Either
+     * way plain, untimed lyrics are only a fallback for when no source has
+     * timed ones: see [pick].
      */
     suspend fun lyrics(
         videoId: String,
@@ -157,25 +161,43 @@ object LyricsRepository {
         }
 
         try {
-            var lineSynced: Result? = null
-            for ((source, job) in racing) {
-                // If we already found a line-synced or better result, skip Genius completely
-                if (lineSynced != null && source == LyricsSource.GENIUS) continue
-
-                val found = runCatching { job.await() }.getOrNull() ?: continue
-                if (found.lines.any { it.isWordSynced }) return@coroutineScope found
-                if (!prioritizeSyllableSync && found.lines.any { it.timeMs > 0 }) {
-                    return@coroutineScope found
-                }
-                if (lineSynced == null) lineSynced = found
-            }
-            lineSynced
+            pick(racing.map { (source, job) -> source to suspend { job.await() } }, prioritizeSyllableSync)
         } finally {
             // Whoever lost the race is no longer worth waiting on, and
             // coroutineScope will not return while they are still running.
             racing.forEach { it.second.cancel() }
             documents.cancel()
         }
+    }
+
+    /**
+     * The first word-synced result in [racing] order; failing that, the first
+     * line-synced one; failing that, the first plain one. Without
+     * [prioritizeSyllableSync], the first timed result wins outright.
+     *
+     * Plain and line-synced are kept apart: a plain result that happened to
+     * arrive first must not shadow a line-synced one further down the order.
+     */
+    internal suspend fun pick(
+        racing: List<Pair<LyricsSource, suspend () -> Result?>>,
+        prioritizeSyllableSync: Boolean,
+    ): Result? {
+        var lineSynced: Result? = null
+        var plain: Result? = null
+        for ((source, await) in racing) {
+            // If we already found a line-synced or better result, skip Genius completely
+            if ((lineSynced ?: plain) != null && source == LyricsSource.GENIUS) continue
+
+            val found = runCatching { await() }.getOrNull() ?: continue
+            if (found.lines.any { it.isWordSynced }) return found
+            if (found.lines.any { it.isTimed }) {
+                if (!prioritizeSyllableSync) return found
+                if (lineSynced == null) lineSynced = found
+            } else if (plain == null) {
+                plain = found
+            }
+        }
+        return lineSynced ?: plain
     }
 
     private suspend fun fetch(
@@ -213,9 +235,80 @@ object LyricsRepository {
             LyricsSource.KUGOU -> KuGou.lyrics(title, artist, durationMs, album)
             LyricsSource.MEGALOBIZ -> Megalobiz.lyrics(title, artist)
             LyricsSource.GENIUS -> Genius.lyrics(title, artist)
+            LyricsSource.EXTENSION -> extensionProvider?.lyrics(title, artist, album, durationMs)
         }
-        return found
+        // An instrumental's "pure music, please enjoy" is no lyrics, whoever relays it.
+        return found?.takeUnless(KuGou::isInstrumentalNotice)
     }
+
+    /**
+     * The fetcher that answers for an installed `.sflx` extension.
+     *
+     * Only the host can run an extension, so the host installs a fetcher here
+     * and the repository asks it like any other source. The lines it returns
+     * are the extension's own — Apple's timings, word by word — parsed by
+     * [ExtensionLyrics].
+     */
+    fun interface ExtensionProvider {
+        /** The lines for this track, or null when there are none. */
+        suspend fun lyrics(
+            title: String,
+            artist: String,
+            album: String?,
+            durationMs: Long,
+        ): List<LyricLine>?
+    }
+
+    /**
+     * The fetcher the host installed, if any.
+     *
+     * Null when nothing can answer — no extension installed, or none that
+     * declares itself a lyrics provider — and the source is then a miss
+     * rather than an error, so the lookup carries on with the sources behind
+     * it.
+     */
+    @Volatile
+    var extensionProvider: ExtensionProvider? = null
+
+    /**
+     * The name of the installed extension that answers lyrics, when there is
+     * one.
+     *
+     * "Mornye extension" was a name for a *kind* of thing, shown in the
+     * sources list and beside the lyric line, while the package actually
+     * answering was Apple's — and the listener was told "Mornye extension"
+     * and had no way to tell which package was meant. The host publishes the
+     * package's own name here, and [LyricsSource] shows that.
+     *
+     * Null when nothing is installed, and the source keeps its generic name.
+     */
+    @Volatile
+    var extensionLabel: String? = null
+
+    /**
+     * What the installed extension is waiting for, when it cannot answer yet.
+     *
+     * Apple's package asks the listener for their MusicKit token and answers
+     * every track with nothing until it has one. Nothing here fails: the
+     * lookup treats it as a miss and carries on with the sources behind it,
+     * which is right — but it means the player says "no lyrics found" for a
+     * song Apple has the words to, and nobody is told why. This says it
+     * instead: the setting that is missing, and the extension that wants it.
+     */
+    @Volatile
+    var extensionSetup: ExtensionSetup? = null
+
+    /**
+     * An installed lyrics extension that is not ready to answer.
+     *
+     * @property extensionName the package's own name, e.g. "Apple Music".
+     * @property settingLabel the setting it is waiting for, as its manifest
+     *   labels it, e.g. "Media User Token".
+     */
+    data class ExtensionSetup(
+        val extensionName: String,
+        val settingLabel: String,
+    )
 
     /**
      * Whichever source won, its lines get the same last pass: the answering

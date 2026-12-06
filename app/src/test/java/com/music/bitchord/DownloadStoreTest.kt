@@ -92,6 +92,15 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun `AC4 Atmos is filed as MP4 instead of falling back to YouTube`() {
+        listOf("ac4", "ac-4", "AC4").forEach { codec ->
+            val stored = DownloadStore.storable(codec)
+            assertEquals("m4a", stored?.extension)
+            assertEquals("audio/mp4", stored?.mimeType)
+        }
+    }
+
+    @Test
     fun `codecs are matched however a source spells them`() {
         assertEquals("flac", DownloadStore.storable("FLAC")?.extension)
         assertEquals("flac", DownloadStore.storable(" x-flac ")?.extension)
@@ -155,6 +164,36 @@ class DownloadStoreTest {
             StreamRequest.Capped(128),
             SourceResolver.requestForDownload(DownloadQuality.STANDARD),
         )
+    }
+
+    /**
+     * The immersive rung is a rung of its own, not a modifier on Lossless: the
+     * two answer with different files — E-AC-3 JOC is a lossy spatial mix and
+     * a FLAC is the same recording without the room — and a request that could
+     * not say which it wanted would be answered with whichever the source
+     * happened to hold.
+     */
+    @Test
+    fun `the Dolby rung asks for the spatial mix and the bit-exact ladder below it`() {
+        val request = SourceResolver.requestForDownload(DownloadQuality.DOLBY)
+        assertEquals(StreamRequest.Atmos, request)
+        assertTrue(request.wantsLossless)
+        assertTrue(request.wantsAtmos)
+    }
+
+    /**
+     * The other way round, and the case that used to be wrong: Lossless means
+     * up to hi-res and never the spatial mix, whatever the stream being played
+     * is doing.
+     */
+    @Test
+    fun `a lossless download never asks for the spatial mix`() {
+        val request = SourceResolver.requestForDownload(DownloadQuality.LOSSLESS)
+        assertEquals(StreamRequest.Lossless, request)
+        assertTrue(request.wantsLossless)
+        assertFalse(request.wantsAtmos)
+        assertFalse(SourceResolver.requestForDownload(DownloadQuality.HIGH).wantsAtmos)
+        assertFalse(SourceResolver.requestForDownload(DownloadQuality.STANDARD).wantsAtmos)
     }
 
     /**

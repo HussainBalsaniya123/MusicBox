@@ -1,6 +1,7 @@
 package com.music.bitchord.ui.icons
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -181,16 +182,41 @@ object BitChordIcons {
     }
 
     /**
-     * Two units lower than the font sets it: the back card's top edge rises
-     * just past the em box, and the viewport would clip it flat.
+     * The library glyph for the tab bars: two records stacked above a sleeve,
+     * with a single note cut out of the sleeve rather than drawn on it. Filled,
+     * like [TabExplore] and [TabSearch], so the three sit at one weight.
+     *
+     * The cutout is why this is even-odd filled: the note is a second subpath
+     * inside the sleeve and takes its ink away, so the icon reads on a tinted
+     * bar without a background shape of its own.
      */
     val TabLibrary: ImageVector by lazy {
-        fontGlyph(
-            "bc_tab_library",
-            "M154 27.24Q156 0.24 185 0.24H322Q352 0.24 353 27.24Z" +
-                "M116 87.24Q121 56.24 150 56.24H356Q385 56.24 390 87.24Z" +
-                "M133 500.24Q66 500.24 66 434.24V187.24Q66 121.24 133 121.24H378Q446 121.24 446 187.24V434.24Q446 500.24 385 500.24Z",
-        )
+        ImageVector.Builder(
+            name = "bc_tab_library",
+            defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = addPathNodes(
+                    "M8.95 2.2H15.05A0.7 0.7 0 0 1 15.05 3.6H8.95A0.7 0.7 0 0 1 8.95 2.2Z",
+                ),
+                fill = stroke,
+            )
+            addPath(
+                pathData = addPathNodes(
+                    "M6.95 4.8H17.05A0.7 0.7 0 0 1 17.05 6.2H6.95A0.7 0.7 0 0 1 6.95 4.8Z",
+                ),
+                fill = stroke,
+            )
+            addPath(
+                pathData = addPathNodes(
+                    "M7.3 7.5H16.7A2.8 2.8 0 0 1 19.5 10.3V19A2.8 2.8 0 0 1 16.7 21.8H7.3A2.8 2.8 0 0 1 4.5 19V10.3A2.8 2.8 0 0 1 7.3 7.5Z" +
+                        "M10.75 10.35C10.75 10 11.05 9.8 11.5 9.8C11.9 9.8 12.1 10 12.25 10.35C12.75 11.4 15.65 11.7 15.9 13.95C16.05 15.2 15.45 16.2 14.65 16.6C15.05 15.6 15 14.7 14.55 14.05C14 13.2 13 12.8 12.05 12.5V17.2C12.05 18.4 11.1 19.3 9.95 19.3C8.9 19.3 8.25 18.8 8.25 18.1C8.25 17.1 9.45 16.3 10.75 16.5V10.35Z",
+                ),
+                pathFillType = PathFillType.EvenOdd,
+                fill = stroke,
+            )
+        }.build()
     }
 
     val TabSearch: ImageVector by lazy {
@@ -199,6 +225,29 @@ object BitChordIcons {
             "M219 374.24Q151 374.24 102.5 325.74Q54 277.24 54 209.24Q54 141.24 102.5 92.74Q151 44.24 219 44.24Q287 44.24 335.5 92.74Q384 141.24 384 209.24Q384 264.24 350 309.24L451 410.24Q458 417.24 458 427.24Q458 438.24 451 445.24Q444 452.24 434 452.24Q423 452.24 416 445.24L315 343.24Q271 374.24 219 374.24Z" +
                 "M128 300.24Q166 338.24 219 338.24Q272 338.24 310 300.24Q348 262.24 348 209.24Q348 156.24 310 118.24Q272 80.24 219 80.24Q166 80.24 128 118.24Q90 156.24 90 209.24Q90 262.24 128 300.24Z",
         )
+    }
+
+    /**
+     * Radio waves either side of a dot. Drawn in a 24-unit box rather than read
+     * off a font, so it does not go through [fontGlyph].
+     */
+    val TabRadio: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_tab_radio",
+            defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).addPath(
+            pathData = addPathNodes(
+                "M0,12C0,14.94 1.09,17.67 3.02,19.7C3.4,20.11 3.98,20.1 4.31,19.71C4.64,19.36 4.58,18.84 4.21,18.44C2.6,16.75 1.73,14.48 1.73,12C1.73,9.52 2.6,7.25 4.21,5.56C4.58,5.16 4.64,4.64 4.31,4.28C3.98,3.9 3.4,3.89 3.02,4.3C1.09,6.34 0,9.06 0,12Z" +
+                    "M3.26,12C3.26,14.1 4,16.08 5.35,17.55C5.74,17.98 6.34,17.99 6.68,17.59C7.01,17.22 6.94,16.73 6.56,16.31C5.53,15.14 4.98,13.65 4.98,12C4.98,10.36 5.53,8.86 6.56,7.69C6.94,7.27 7.01,6.79 6.68,6.41C6.34,6.01 5.74,6.01 5.35,6.45C4,7.92 3.26,9.9 3.26,12Z" +
+                    "M6.51,12C6.51,13.19 6.91,14.33 7.62,15.24C7.98,15.71 8.62,15.72 8.98,15.32C9.31,14.96 9.21,14.51 8.88,14.04C8.46,13.48 8.24,12.79 8.24,12C8.24,11.21 8.46,10.52 8.88,9.96C9.21,9.49 9.31,9.04 8.98,8.68C8.62,8.28 7.98,8.29 7.62,8.76C6.91,9.66 6.51,10.81 6.51,12Z" +
+                    "M17.49,12C17.49,10.81 17.09,9.66 16.38,8.76C16.02,8.29 15.38,8.28 15.02,8.68C14.69,9.04 14.78,9.49 15.12,9.96C15.54,10.52 15.76,11.21 15.76,12C15.76,12.79 15.54,13.48 15.12,14.04C14.78,14.51 14.69,14.96 15.02,15.32C15.38,15.72 16.02,15.71 16.38,15.24C17.09,14.33 17.49,13.19 17.49,12Z" +
+                    "M20.74,12C20.74,9.9 20,7.92 18.65,6.45C18.26,6.01 17.66,6.01 17.32,6.41C16.98,6.79 17.05,7.27 17.43,7.69C18.47,8.86 19.02,10.36 19.02,12C19.02,13.65 18.47,15.14 17.43,16.31C17.05,16.73 16.98,17.22 17.32,17.59C17.66,17.99 18.26,17.98 18.65,17.55C20,16.08 20.74,14.1 20.74,12Z" +
+                    "M24,12C24,9.06 22.91,6.34 20.98,4.3C20.6,3.89 20.02,3.9 19.69,4.28C19.36,4.64 19.41,5.16 19.79,5.56C21.39,7.25 22.27,9.52 22.27,12C22.27,14.48 21.39,16.75 19.79,18.44C19.41,18.84 19.36,19.36 19.69,19.71C20.02,20.1 20.6,20.11 20.98,19.7C22.91,17.67 24,14.94 24,12Z" +
+                    "M10.24,12.02C10.24,12.96 11.06,13.75 12.02,13.75C12.97,13.75 13.76,12.96 13.76,12C13.76,11.03 12.99,10.23 12.02,10.23C11.04,10.23 10.24,11.05 10.24,12.02Z",
+            ),
+            fill = stroke,
+        ).build()
     }
 
     /** A filled glyph outline in the 512-unit em box — see [TabExplore]. */
@@ -754,13 +803,13 @@ object BitChordIcons {
             path(
                 fill = stroke,
                 stroke = stroke,
-                strokeLineWidth = 1.8f,
+                strokeLineWidth = 2.8f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             ) {
-                moveTo(4.8f, 1.2f)
-                lineTo(21.0f, 12f)
-                lineTo(4.8f, 22.8f)
+                moveTo(5.2f, 2.0f)
+                lineTo(20.6f, 12f)
+                lineTo(5.2f, 22.0f)
                 close()
             }
         }.build()
@@ -794,7 +843,7 @@ object BitChordIcons {
         }.build()
     }
 
-    /** Three rows of a dot and a line — Apple Music's queue mark. */
+    /** Three rows of a dot and a line — the queue mark, plain. */
     val PlayerQueue: ImageVector by lazy {
         ImageVector.Builder(
             name = "bc_player_queue",
@@ -803,18 +852,116 @@ object BitChordIcons {
         ).apply {
             path(
                 stroke = stroke,
-                strokeLineWidth = 1.7f,
+                strokeLineWidth = 1.4f,
                 strokeLineCap = StrokeCap.Round,
             ) {
-                for (y in listOf(6.4f, 12f, 17.6f)) {
-                    moveTo(8.7f, y)
-                    lineTo(20.5f, y)
+                for (y in listOf(8f, 12f, 16f)) {
+                    moveTo(7.8f, y)
+                    lineTo(19.5f, y)
                 }
             }
             path(fill = stroke) {
-                for (y in listOf(6.4f, 12f, 17.6f)) {
-                    circle(4.7f, y, 1.0f)
+                for (y in listOf(8f, 12f, 16f)) {
+                    circle(4.5f, y, 1.05f)
                 }
+            }
+        }.build()
+    }
+
+    /**
+     * The queue mark with repeat arrows in place of the top line's tail.
+     *
+     * The badge is the whole point: the queue's button says both what it opens
+     * and which playback mode is on, so the state does not need a second row of
+     * controls over the artwork.
+     */
+    val PlayerQueueRepeat: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_player_queue_repeat",
+            defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            queueRowsWithBadge()
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.15f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                // Upper arrow: right, along the top of the badge.
+                moveTo(15.85f, 6.20f)
+                verticalLineTo(5.65f)
+                curveTo(15.85f, 5.18f, 16.22f, 4.82f, 16.68f, 4.82f)
+                horizontalLineTo(19.65f)
+                moveTo(18.95f, 4.02f)
+                lineTo(19.95f, 4.82f)
+                lineTo(18.95f, 5.62f)
+                // Lower arrow: left, along the bottom of the badge.
+                moveTo(20.55f, 6.90f)
+                verticalLineTo(7.45f)
+                curveTo(20.55f, 7.92f, 20.18f, 8.28f, 19.72f, 8.28f)
+                horizontalLineTo(16.75f)
+                moveTo(17.45f, 7.48f)
+                lineTo(16.45f, 8.28f)
+                lineTo(17.45f, 9.08f)
+            }
+        }.build()
+    }
+
+    /** The queue mark, its badge a pair of crossing shuffle arrows. */
+    val PlayerQueueShuffle: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_player_queue_shuffle",
+            defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            queueRowsWithBadge()
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.15f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                // Two lines, crossed, each running out to an arrowhead.
+                moveTo(15.00f, 4.90f)
+                horizontalLineTo(16.90f)
+                lineTo(19.40f, 8.60f)
+                horizontalLineTo(20.55f)
+                moveTo(15.00f, 8.60f)
+                horizontalLineTo(16.90f)
+                lineTo(19.40f, 4.90f)
+                horizontalLineTo(20.55f)
+                moveTo(19.60f, 3.95f)
+                lineTo(20.70f, 4.90f)
+                lineTo(19.60f, 5.85f)
+                moveTo(19.60f, 7.65f)
+                lineTo(20.70f, 8.60f)
+                lineTo(19.60f, 9.55f)
+            }
+        }.build()
+    }
+
+    /** The queue mark, its badge autoplay's lemniscate. */
+    val PlayerQueueAutoplay: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_player_queue_autoplay",
+            defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            queueRowsWithBadge()
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.15f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(18f, 6.75f)
+                curveTo(17.4f, 5.60f, 16.9f, 5.05f, 16.1f, 5.05f)
+                arcToRelative(1.7f, 1.7f, 0f, isMoreThanHalf = false, isPositiveArc = false, 0f, 3.4f)
+                curveTo(16.9f, 8.45f, 17.4f, 7.90f, 18f, 6.75f)
+                curveTo(18.6f, 5.60f, 19.1f, 5.05f, 19.9f, 5.05f)
+                arcToRelative(1.7f, 1.7f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, 3.4f)
+                curveTo(19.1f, 8.45f, 18.6f, 7.90f, 18f, 6.75f)
             }
         }.build()
     }
@@ -828,26 +975,47 @@ object BitChordIcons {
         ).apply {
             path(
                 stroke = stroke,
-                strokeLineWidth = 1.7f,
+                strokeLineWidth = 1.55f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             ) {
-                moveTo(7.2f, 4.4f)
-                lineTo(16.8f, 4.4f)
-                quadTo(20.6f, 4.4f, 20.6f, 8.2f)
-                lineTo(20.6f, 14.4f)
-                quadTo(20.6f, 18.2f, 16.8f, 18.2f)
-                lineTo(10.8f, 18.2f)
-                lineTo(6.9f, 21.6f)
-                lineTo(6.9f, 18.2f)
-                quadTo(3.4f, 18.2f, 3.4f, 14.4f)
-                lineTo(3.4f, 8.2f)
-                quadTo(3.4f, 4.4f, 7.2f, 4.4f)
+                moveTo(6.15f, 4.35f)
+                horizontalLineTo(17.85f)
+                arcTo(2.8f, 2.8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 20.65f, 7.15f)
+                verticalLineTo(14.85f)
+                arcTo(2.8f, 2.8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 17.85f, 17.65f)
+                horizontalLineTo(10.75f)
+                lineTo(7.25f, 20.75f)
+                verticalLineTo(17.65f)
+                horizontalLineTo(6.15f)
+                arcTo(2.8f, 2.8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 3.35f, 14.85f)
+                verticalLineTo(7.15f)
+                arcTo(2.8f, 2.8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 6.15f, 4.35f)
                 close()
             }
             path(fill = stroke) {
-                quoteMark(7.6f)
-                quoteMark(12.4f)
+                quoteMark(9.65f)
+                quoteMark(14.35f)
+            }
+        }.build()
+    }
+
+    /** A wide, thin chevron pointing down: the player's dismiss control. */
+    val PlayerChevronDown: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_player_chevron_down",
+            defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(5.2f, 9.2f)
+                lineTo(12f, 15.5f)
+                lineTo(18.8f, 9.2f)
             }
         }.build()
     }
@@ -904,7 +1072,14 @@ object BitChordIcons {
         }.build()
     }
 
-    /** AirPlay: concentric rings with a filled triangle at the base. */
+    /**
+     * AirPlay: three concentric arcs with a filled receiver triangle at the
+     * base.
+     *
+     * The arcs are struck rather than full circles — the opening at the base is
+     * where the triangle sits, so the mark reads as a broadcast, not as a
+     * target.
+     */
     val PlayerAirPlay: ImageVector by lazy {
         ImageVector.Builder(
             name = "bc_player_airplay",
@@ -913,21 +1088,41 @@ object BitChordIcons {
         ).apply {
             path(
                 stroke = stroke,
-                strokeLineWidth = 1.7f,
+                strokeLineWidth = 1.38f,
+                strokeLineCap = StrokeCap.Round,
             ) {
-                circle(12f, 11.8f, 9.2f)
-                circle(12f, 11.8f, 5.8f)
-                circle(12f, 11.8f, 2.8f)
+                moveTo(9.45f, 13.70f)
+                arcTo(3.15f, 3.15f, 0f, isMoreThanHalf = true, isPositiveArc = true, 14.55f, 13.70f)
+            }
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.38f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(7.90f, 15.81f)
+                arcTo(5.70f, 5.70f, 0f, isMoreThanHalf = true, isPositiveArc = true, 16.10f, 15.81f)
+            }
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.38f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(6.37f, 17.88f)
+                arcTo(8.25f, 8.25f, 0f, isMoreThanHalf = true, isPositiveArc = true, 17.63f, 17.88f)
             }
             path(
                 fill = stroke,
                 stroke = stroke,
-                strokeLineWidth = 1.2f,
+                strokeLineWidth = 1.0f,
                 strokeLineJoin = StrokeJoin.Round,
             ) {
-                moveTo(7.0f, 20.9f)
-                lineTo(17.0f, 20.9f)
-                lineTo(12f, 12.2f)
+                moveTo(11.60f, 14.35f)
+                lineTo(6.82f, 19.95f)
+                curveTo(6.55f, 20.27f, 6.78f, 20.75f, 7.20f, 20.75f)
+                horizontalLineTo(16.80f)
+                curveTo(17.22f, 20.75f, 17.45f, 20.27f, 17.18f, 19.95f)
+                lineTo(12.40f, 14.35f)
+                curveTo(12.19f, 14.10f, 11.81f, 14.10f, 11.60f, 14.35f)
                 close()
             }
         }.build()
@@ -1110,15 +1305,46 @@ object BitChordIcons {
     }
 
     private fun PathBuilder.quoteMark(x: Float) {
-        moveTo(x + 0.5f, 9.0f)
-        curveTo(x + 2.2f, 9.0f, x + 2.6f, 10.0f, x + 2.6f, 10.9f)
-        curveTo(x + 2.6f, 12.3f, x + 1.7f, 13.4f, x + 0.5f, 14.2f)
-        lineTo(x - 0.2f, 13.4f)
-        curveTo(x + 0.8f, 12.7f, x + 1.2f, 12.0f, x + 1.2f, 11.3f)
-        lineTo(x + 0.5f, 11.3f)
-        curveTo(x - 0.3f, 11.3f, x - 0.3f, 10.5f, x - 0.3f, 10.1f)
-        curveTo(x - 0.3f, 9.4f, x + 0.1f, 9.0f, x + 0.5f, 9.0f)
+        // The reference mark, drawn on its own bounds: a beak curling down out
+        // of a round head. [x] is where that bound starts, so the right-hand
+        // mark is the same shape shifted by the width of the pair's gap.
+        val dx = x - 9.65f
+        moveTo(9.65f + dx, 8.55f)
+        curveTo(10.57f + dx, 8.55f, 11.25f + dx, 9.23f, 11.25f + dx, 10.20f)
+        curveTo(11.25f + dx, 11.60f, 10.43f + dx, 12.90f, 9.30f + dx, 13.67f)
+        curveTo(9.00f + dx, 13.87f, 8.63f + dx, 13.55f, 8.85f + dx, 13.23f)
+        curveTo(9.47f + dx, 12.40f, 9.77f + dx, 11.80f, 9.79f + dx, 11.33f)
+        curveTo(9.63f + dx, 11.39f, 9.47f + dx, 11.43f, 9.30f + dx, 11.43f)
+        curveTo(8.57f + dx, 11.43f, 8.05f + dx, 10.85f, 8.05f + dx, 10.00f)
+        curveTo(8.05f + dx, 9.17f, 8.73f + dx, 8.55f, 9.65f + dx, 8.55f)
         close()
+    }
+
+    /**
+     * The queue's three rows, shortened at the top so a badge can sit in the
+     * corner without touching them.
+     *
+     * Shared by every badged variant, so repeat, shuffle and autoplay all draw
+     * the same queue under them.
+     */
+    private fun ImageVector.Builder.queueRowsWithBadge() {
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.35f,
+            strokeLineCap = StrokeCap.Round,
+        ) {
+            moveTo(6.2f, 10f)
+            horizontalLineTo(14.6f)
+            moveTo(6.2f, 14f)
+            horizontalLineTo(16.9f)
+            moveTo(6.2f, 18f)
+            horizontalLineTo(16.9f)
+        }
+        path(fill = stroke) {
+            for (y in listOf(10f, 14f, 18f)) {
+                circle(3.2f, y, 1.0f)
+            }
+        }
     }
 
     private fun PathBuilder.star() {

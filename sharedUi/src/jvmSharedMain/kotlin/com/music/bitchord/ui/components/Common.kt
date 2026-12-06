@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.components
 
+import com.music.bitchord.ui.components.menu.LocalConfirmation
 import com.music.bitchord.ui.LocalPullToRefreshEnabled
 import com.music.bitchord.ui.AppUiHost
 import com.music.bitchord.ui.AppUi
@@ -17,13 +18,17 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.SwipeToDismissBoxState
@@ -68,6 +73,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.runtime.State
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -146,24 +156,24 @@ val FLOATING_BAR_MAX_WIDTH = 440.dp
 val SHELF_CARD_WIDTH = 150.dp
 
 /** Share of the row a lead-shelf card takes, so the next one peeks in past it. */
-private const val HERO_CARD_FRACTION = 0.70f
+private const val HERO_CARD_FRACTION = 0.60f
 
 /**
  * How wide a lead-shelf card is ever allowed to get.
  *
- * The fraction alone is a phone measurement wearing a percent sign: 70% of a
+ * The fraction alone is a phone measurement wearing a percent sign: 60% of a
  * tablet is a card the better part of a foot across, and a hero card is a
  * caption over some artwork rather than a canvas — blown up that far it stops
  * being the top of a feed and becomes a poster with a shelf hiding under it.
  *
- * Set just clear of what the widest phone asks for (0.70 of 448dp is 314dp), so
+ * Set just clear of what the widest phone asks for (0.60 of 448dp is 269dp), so
  * every phone keeps the width the fraction gives it and only a screen wider than
  * any phone is held back to it.
  */
-private val HERO_CARD_MAX_WIDTH = 320.dp
+private val HERO_CARD_MAX_WIDTH = 280.dp
 
-/** A lead-shelf card's proportions: a touch taller than it is wide. */
-const val HERO_CARD_RATIO = 0.92f
+/** A lead-shelf card's proportions: Apple's 3:4 portrait rectangle. */
+const val HERO_CARD_RATIO = 0.75f
 
 /**
  * How wide a lead-shelf card should be in a row [available] wide — the shared
@@ -320,28 +330,6 @@ fun SongRow(
     /** True while a Downloads row belongs to the current multi-selection. */
     selected: Boolean = false,
 ) {
-    val haptics = rememberHaptics()
-    val swipeStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
-    var boxWidth by remember { mutableFloatStateOf(0f) }
-
-    val currentOnSwipeToQueue by rememberUpdatedState(onSwipeToQueue)
-
-    val swipeState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value != SwipeToDismissBoxValue.Settled && currentOnSwipeToQueue != null) {
-                val offset = try { swipeStateHolder.value?.requireOffset() ?: 0f } catch (e: Exception) { 0f }
-                // Only queue if the physical drag reached half the box width, ignoring short accidental flings.
-                if (abs(offset) >= boxWidth * 0.45f) {
-                    haptics.play(Haptic.Select)
-                    currentOnSwipeToQueue?.invoke()
-                }
-            }
-            false // never actually dismiss; snap back
-        },
-        positionalThreshold = { distance -> distance * 0.5f },
-    )
-    swipeStateHolder.value = swipeState
-
     if (onSwipeToQueue == null) {
         SongRowContent(
             song = song,
@@ -360,6 +348,63 @@ fun SongRow(
         )
         return
     }
+
+    SwipeToQueueBox(onSwipeToQueue = onSwipeToQueue, modifier = modifier) {
+        SongRowContent(
+            song = song,
+            onClick = onClick,
+            onLongPress = onLongPress,
+            onMore = onMore ?: onLongPress,
+            modifier = Modifier.background(rowBackground),
+            trackNumber = trackNumber,
+            subtitleColor = subtitleColor,
+            downloadedTint = downloadedTint,
+            isCurrent = isCurrent,
+            isPlaying = isPlaying,
+            activeTint = activeTint,
+            searchPlayingStyle = searchPlayingStyle,
+            selected = selected,
+        )
+    }
+}
+
+/**
+ * The swipe behind every track row: either way queues the track or plays it
+ * next, per [AppSettings.swipeToPlayNext], and the row springs back rather
+ * than dismissing. [content] is the row itself, and has to paint its own
+ * background so the reveal doesn't show through it.
+ *
+ * Shared by [SongRow] and the live-search rows, so a row typed into view
+ * swipes exactly like one in the full results.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwipeToQueueBox(
+    onSwipeToQueue: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val haptics = rememberHaptics()
+    val swipeStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
+    var boxWidth by remember { mutableFloatStateOf(0f) }
+
+    val currentOnSwipeToQueue by rememberUpdatedState(onSwipeToQueue)
+
+    val swipeState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value != SwipeToDismissBoxValue.Settled) {
+                val offset = try { swipeStateHolder.value?.requireOffset() ?: 0f } catch (e: Exception) { 0f }
+                // Only queue if the physical drag reached half the box width, ignoring short accidental flings.
+                if (abs(offset) >= boxWidth * 0.45f) {
+                    haptics.play(Haptic.Select)
+                    currentOnSwipeToQueue()
+                }
+            }
+            false // never actually dismiss; snap back
+        },
+        positionalThreshold = { distance -> distance * 0.5f },
+    )
+    swipeStateHolder.value = swipeState
 
     // The row reveals "Queue" from the first pixel of the drag, but it only
     // *commits* past 45% of the width — so without this the label is a promise
@@ -390,21 +435,7 @@ fun SongRow(
         modifier = modifier.onSizeChanged { boxWidth = it.width.toFloat() },
         backgroundContent = { QueueSwipeBackground(swipeState) },
     ) {
-        SongRowContent(
-            song = song,
-            onClick = onClick,
-            onLongPress = onLongPress,
-            onMore = onMore ?: onLongPress,
-            modifier = Modifier.background(rowBackground),
-            trackNumber = trackNumber,
-            subtitleColor = subtitleColor,
-            downloadedTint = downloadedTint,
-            isCurrent = isCurrent,
-            isPlaying = isPlaying,
-            activeTint = activeTint,
-            searchPlayingStyle = searchPlayingStyle,
-            selected = selected,
-        )
+        content()
     }
 }
 
@@ -476,10 +507,19 @@ private fun SongRowContent(
         targetValue = if (isCurrent) activeTint else MaterialTheme.colorScheme.onBackground,
         label = "song row title",
     )
-    val activeBackground by animateColorAsState(
+    // Held as a State and read in [drawBehind], so the fade in and out of the
+    // highlight redraws the row rather than recomposing it once per frame.
+    val activeBackground = animateColorAsState(
         targetValue = if (isCurrent || selected) activeTint.copy(alpha = 0.14f) else Color.Transparent,
         label = "song row background",
     )
+    // Built once per artist line rather than on every pass of the row.
+    val subtitle = remember(song.artist, song.downloadFormat) {
+        listOfNotNull(
+            song.artist.takeIf { it.isNotBlank() },
+            song.downloadFormat,
+        ).joinToString(" · ")
+    }
     // A Spotify track still being matched to a YouTube Music song, or one that
     // has no match: shown, but not something a tap or a menu can act on.
     val matching = song.isMatchPending
@@ -488,7 +528,7 @@ private fun SongRowContent(
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (unavailable) 0.45f else 1f)
-            .background(activeBackground)
+            .drawBehind { drawRect(activeBackground.value) }
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
             .contextClick(onMore ?: onLongPress)
             .padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
@@ -548,10 +588,7 @@ private fun SongRowContent(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = listOfNotNull(
-                    song.artist.takeIf { it.isNotBlank() },
-                    song.downloadFormat,
-                ).joinToString(" · "),
+                text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
                 color = subtitleColor,
                 maxLines = 1,
@@ -596,7 +633,7 @@ private fun SongRowContent(
                 )
             }
         }
-        // Same sheet the long-press opens, for anyone who doesn't think to hold.
+        // Same menu the long-press opens, for anyone who doesn't think to hold.
         if (onMore != null && !matching && !unavailable) {
             RowMoreButton(onClick = onMore)
         }
@@ -616,12 +653,18 @@ fun RowMoreButton(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     iconSize: Dp = 20.dp,
 ) {
+    // Where the menu it opens hangs from: kept by reference, read on the tap.
+    val origin = rememberMenuButtonOrigin()
     Box(
         modifier = modifier
             .hangIntoGutter(ROW_MORE_OUTSET)
             .size(36.dp)
+            .menuOriginOf(origin)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable {
+                origin.record()
+                onClick()
+            },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -647,28 +690,53 @@ fun Modifier.hangIntoGutter(outset: Dp): Modifier = layout { measurable, constra
     layout(width, placeable.height) { placeable.place(0, 0) }
 }
 
-/** The accent a current song's title takes in lists that mark it with [SearchPlayingBars]. */
-val PlayingAccent = Color(0xFFFB4A62)
+/**
+ * The accent a current song's title takes in lists that mark it with
+ * [SearchPlayingBars] — the same orange the selected bottom-nav glyph wears, so
+ * the row that is playing is coloured like the tab it was reached from. Kept as
+ * a literal because this module cannot see `GlassTintTokens`; change it there
+ * too, or the tab and the title drift apart.
+ */
+val PlayingAccent = Color(0xFFFF453A)
 
 @Composable
 fun SearchPlayingBars(modifier: Modifier = Modifier) {
-    val heights = listOf(0.38f, 0.78f, 0.52f).mapIndexed { index, minimum ->
-        val transition = rememberInfiniteTransition(label = "search playing bar $index")
-        val height by transition.animateFloat(
-            initialValue = minimum,
-            targetValue = 1f - (index * 0.12f),
-            animationSpec = infiniteRepeatable(
-                animation = keyframes {
-                    durationMillis = 520 + index * 130
-                    minimum at 0
-                    1f at (260 + index * 50)
-                    minimum at durationMillis
-                },
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "search bar height $index",
-        )
-        height
+    // Three infinite transitions per visible marker, redrawn at the display's
+    // refresh rate for as long as a list row is on screen. With "reduce
+    // animation" they settle into a fixed shape and stop scheduling frames.
+    //
+    // The heights are read in the draw pass, not in composition. Read here they
+    // recomposed the marker — and sized three boxes again — on every frame of
+    // the animation; read in [drawBehind] a frame costs one redraw of the
+    // marker's own layer and nothing else.
+    //
+    // They settle too while the page is hidden behind the player — see
+    // [com.music.bitchord.ui.LocalPageHidden]. Play a song from a list and open
+    // the player, and the row's marker went on asking for a frame every vsync
+    // underneath it.
+    val reduceAnimation by com.music.bitchord.ui.player.PlayerSettings.reduceAnimation
+        .collectAsStateWithLifecycle()
+    val pageHidden = com.music.bitchord.ui.rememberPageHidden()
+    val heights: List<State<Float>> = if (reduceAnimation || pageHidden) {
+        STILL_BAR_HEIGHTS
+    } else {
+        listOf(0.38f, 0.78f, 0.52f).mapIndexed { index, minimum ->
+            val transition = rememberInfiniteTransition(label = "search playing bar $index")
+            transition.animateFloat(
+                initialValue = minimum,
+                targetValue = 1f - (index * 0.12f),
+                animationSpec = infiniteRepeatable(
+                    animation = keyframes {
+                        durationMillis = 520 + index * 130
+                        minimum at 0
+                        1f at (260 + index * 50)
+                        minimum at durationMillis
+                    },
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "search bar height $index",
+            )
+        }
     }
     // The plate is a fixed square so only the bars move, never the box around them.
     Box(
@@ -678,23 +746,36 @@ fun SearchPlayingBars(modifier: Modifier = Modifier) {
             .background(Color.Black.copy(alpha = 0.52f)),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.height(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            heights.forEach { height ->
-                Box(
-                    Modifier
-                        .width(3.dp)
-                        .height(14.dp * height)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White),
-                )
-            }
-        }
+        // Three 3dp bars 2dp apart, standing on a shared floor 14dp below the
+        // tallest they reach.
+        Box(
+            Modifier
+                .size(width = PLAYING_BAR_WIDTH * 3 + PLAYING_BAR_GAP * 2, height = 14.dp)
+                .drawBehind {
+                    val bar = PLAYING_BAR_WIDTH.toPx()
+                    val gap = PLAYING_BAR_GAP.toPx()
+                    val corner = CornerRadius(2.dp.toPx())
+                    heights.forEachIndexed { index, height ->
+                        val h = size.height * height.value
+                        drawRoundRect(
+                            color = Color.White,
+                            topLeft = Offset(index * (bar + gap), size.height - h),
+                            size = Size(bar, h),
+                            cornerRadius = corner,
+                        )
+                    }
+                },
+        )
     }
 }
+
+private val PLAYING_BAR_WIDTH = 3.dp
+private val PLAYING_BAR_GAP = 2.dp
+
+/** The marker's settled shape under "reduce animation". */
+private val STILL_BAR_HEIGHTS: List<State<Float>> = listOf(0.78f, 1f, 0.88f).map(::StillHeight)
+
+private class StillHeight(override val value: Float) : State<Float>
 
 /**
  * The mark on a row whose track is already on disk.
@@ -769,9 +850,15 @@ fun PullToRefresh(
     }
 }
 
-/** Slim dismissible-looking prompt shown atop Home while signed out. */
+/** Slim dismissible prompt shown atop Home while signed out. */
 @Composable
-fun SignInBanner(onSignIn: () -> Unit, modifier: Modifier = Modifier) {
+fun SignInBanner(
+    onSignIn: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** When set, an X is shown; tapping it asks first (see the warning dialog). */
+    onDismiss: (() -> Unit)? = null,
+) {
+    var showWarning by remember { mutableStateOf(false) }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -798,6 +885,46 @@ fun SignInBanner(onSignIn: () -> Unit, modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.width(12.dp))
         Button(onClick = onSignIn) { Text(stringResource(Res.string.sign_in)) }
+        if (onDismiss != null) {
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = { showWarning = true }) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(Res.string.dismiss),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+    val confirmation = LocalConfirmation.current
+    if (showWarning && onDismiss != null && confirmation != null) {
+        // The app's own confirmation card, where the app provides one.
+        confirmation.Confirm(
+            title = stringResource(Res.string.sign_in_dismiss_title),
+            message = stringResource(Res.string.sign_in_dismiss_message),
+            confirmLabel = stringResource(Res.string.dismiss),
+            onConfirm = {
+                showWarning = false
+                onDismiss()
+            },
+            onDismiss = { showWarning = false },
+        )
+    } else if (showWarning && onDismiss != null) {
+        AlertDialog(
+            onDismissRequest = { showWarning = false },
+            title = { Text(stringResource(Res.string.sign_in_dismiss_title)) },
+            text = { Text(stringResource(Res.string.sign_in_dismiss_message)) },
+            confirmButton = {
+                TextButton(onClick = { showWarning = false; onDismiss() }) {
+                    Text(stringResource(Res.string.dismiss))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWarning = false }) {
+                    Text(stringResource(Res.string.cancel))
+                }
+            },
+        )
     }
 }
 
@@ -858,7 +985,29 @@ fun PillTextField(
     container: Color = MaterialTheme.colorScheme.surfaceVariant,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
+    /**
+     * Drawn at the field's end, such as a Show/Hide toggle for a password.
+     * The text stops short of it rather than running underneath. Null for
+     * every existing caller, which draws exactly what it drew before.
+     */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
+    if (trailing != null) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .background(container, RoundedCornerShape(11.dp))
+                .padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                PillTextFieldContent(value, onValueChange, placeholder, enabled, isPassword, keyboardOptions, keyboardActions)
+            }
+            trailing()
+        }
+        return
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -867,29 +1016,43 @@ fun PillTextField(
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (value.isEmpty()) {
-            Text(
-                text = placeholder,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            enabled = enabled,
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = 15.sp,
-                color = MaterialTheme.colorScheme.onBackground,
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-            keyboardOptions = keyboardOptions,
-            keyboardActions = keyboardActions,
-            modifier = Modifier.fillMaxWidth(),
+        PillTextFieldContent(value, onValueChange, placeholder, enabled, isPassword, keyboardOptions, keyboardActions)
+    }
+}
+
+@Composable
+private fun PillTextFieldContent(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    enabled: Boolean,
+    isPassword: Boolean,
+    keyboardOptions: KeyboardOptions,
+    keyboardActions: KeyboardActions,
+) {
+    // Stacked by the caller's Box: the placeholder sits under the field.
+    if (value.isEmpty()) {
+        Text(
+            text = placeholder,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        enabled = enabled,
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyMedium.copy(
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onBackground,
+        ),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }

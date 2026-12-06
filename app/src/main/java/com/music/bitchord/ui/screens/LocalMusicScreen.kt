@@ -1,5 +1,9 @@
 package com.music.bitchord.ui.screens
 
+import com.music.bitchord.ui.components.menu.MenuChoiceRow
+import com.music.bitchord.ui.components.menu.LocalMenuHost
+import com.music.bitchord.ui.components.rememberMenuButtonOrigin
+import com.music.bitchord.ui.components.menuOriginOf
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -102,6 +106,8 @@ import com.music.bitchord.data.settings.LibraryViewType
 import com.music.bitchord.data.settings.LocalMusicSort
 import com.music.bitchord.download.DownloadedCollection
 import com.music.bitchord.ui.components.MessageState
+import com.music.bitchord.ui.components.LazyContent
+import com.music.bitchord.ui.components.rememberSongKeys
 import com.music.bitchord.ui.components.PlayingAccent
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.hangIntoGutter
@@ -196,6 +202,9 @@ fun LocalMusicScreen(
         AppSettings.localMusicViewType.collectAsStateWithLifecycle()
     }
     val sortedSongs = remember(songs, sortOrder) { songs.sortedForLibrary(sortOrder) }
+    // Only files carry track tags, and only some of them do: with none there
+    // is nothing for a track-number sort to go by.
+    val hasTrackNumbers = remember(songs) { songs.any { it.trackNumber != null } }
     var selectedDownloadIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     // Kept separately from the tracks selected for deletion: different albums
     // can share tracks, so inferring an album's selection from those track ids
@@ -227,6 +236,12 @@ fun LocalMusicScreen(
     // album or playlist has one worth showing — a tag-derived grouping's
     // "artwork" is just whichever of its rows happened to be first.
     var drillDownArt by remember { mutableStateOf<String?>(null) }
+    // The order the list was opened in: a sort picked while it is open
+    // reorders it, the one it opened under leaves its order as it was.
+    var drillDownSort by remember { mutableStateOf(sortOrder) }
+    val shownDrillDownSongs = remember(drillDownSongs, drillDownSort, sortOrder) {
+        if (sortOrder == drillDownSort) drillDownSongs else drillDownSongs.sortedForLibrary(sortOrder)
+    }
 
     val inDrillDown = drillDownLabel != null
 
@@ -259,7 +274,9 @@ fun LocalMusicScreen(
         if (selectingDownloads) {
             DownloadSelectionBar(
                 count = selectedDownloadIds.size,
-                allSelected = sortedSongs.isNotEmpty() && selectedDownloadIds.containsAll(sortedSongs.map { it.videoId }),
+                allSelected = remember(sortedSongs, selectedDownloadIds) {
+                    sortedSongs.isNotEmpty() && sortedSongs.all { it.videoId in selectedDownloadIds }
+                },
                 onSelectAll = { selectedDownloadIds = sortedSongs.mapTo(linkedSetOf()) { it.videoId } },
                 onDelete = {
                     val chosen = songs.filter { it.videoId in selectedDownloadIds }
@@ -290,6 +307,7 @@ fun LocalMusicScreen(
             query = searchQuery,
             onQueryChange = { searchQuery = it },
             sortOrder = sortOrder,
+            offerTrackNumber = hasTrackNumbers,
             onSortOrderChange = {
                 if (isDownloads) AppSettings.setDownloadedMusicSort(it)
                 else AppSettings.setLocalMusicSort(it)
@@ -387,7 +405,7 @@ fun LocalMusicScreen(
                     DrillDownSongList(
                         label = drillDownLabel ?: "",
                         artworkUrl = drillDownArt,
-                        songs = drillDownSongs,
+                        songs = shownDrillDownSongs,
                         viewType = viewType,
                         selectedIds = selectedDownloadIds,
                         currentSong = currentSong,
@@ -406,7 +424,7 @@ fun LocalMusicScreen(
                         onSongSwipe = onSongSwipe,
                         onShuffle = onShuffle,
                         onMore = onCollectionLongPress?.let { more ->
-                            { more(drillDownLabel ?: "", drillDownSongs) }
+                            { more(drillDownLabel ?: "", shownDrillDownSongs) }
                         },
                         onBack = leaveDrillDown,
                         contentPadding = bodyContentPadding,
@@ -456,6 +474,7 @@ fun LocalMusicScreen(
                         onArtistClick = { artist, artistSongs ->
                             drillDownLabel = artist
                             drillDownSongs = artistSongs
+                            drillDownSort = sortOrder
                             drillDownArt = null
                         },
                         onArtistLongPress = onCollectionLongPress,
@@ -482,6 +501,7 @@ fun LocalMusicScreen(
                             } else {
                                 drillDownLabel = entry.title
                                 drillDownSongs = entry.songs
+                                drillDownSort = sortOrder
                                 drillDownArt = entry.thumbnailUrl
                             }
                         },
@@ -515,6 +535,10 @@ private fun SongsTab(
     onSongSwipe: (Song) -> Unit,
     contentPadding: PaddingValues,
 ) {
+    // Keyed by track, not by place: the old `videoId_index` keys changed for
+    // every row below a sort, a filter or an insertion, so the list threw away
+    // and rebuilt rows that had only moved.
+    val songKeys = rememberSongKeys(songs)
     if (viewType == LibraryViewType.GRID) {
         val gridState = rememberLazyGridState()
         LazyVerticalGrid(
@@ -537,7 +561,11 @@ private fun SongsTab(
                     modifier = Modifier.padding(horizontal = 0.dp, vertical = 10.dp),
                 )
             }
-            itemsIndexed(songs, key = { index, song -> "${song.videoId}_$index" }) { index, song ->
+            itemsIndexed(
+                songs,
+                key = { index, _ -> songKeys[index] },
+                contentType = { _, _ -> LazyContent.SONG_ROW },
+            ) { index, song ->
                 SongGridCard(
                     song = song,
                     selected = song.videoId in selectedIds,
@@ -562,7 +590,11 @@ private fun SongsTab(
                     title = pluralStringResource(R.plurals.song_count_plural, songs.size, songs.size),
                 )
             }
-            itemsIndexed(songs, key = { index, song -> "${song.videoId}_$index" }) { index, song ->
+            itemsIndexed(
+                songs,
+                key = { index, _ -> songKeys[index] },
+                contentType = { _, _ -> LazyContent.SONG_ROW },
+            ) { index, song ->
                 SongRow(
                     song = song,
                     selected = song.videoId in selectedIds,
@@ -689,7 +721,7 @@ private fun ArtistsTab(
                     modifier = Modifier.padding(horizontal = 0.dp, vertical = 10.dp),
                 )
             }
-            items(artists, key = { it.key }) { (artist, artistSongs) ->
+            items(artists, key = { it.key }, contentType = { "artist" }) { (artist, artistSongs) ->
                 ArtistGridCard(
                     name = artist,
                     songCount = artistSongs.size,
@@ -712,7 +744,7 @@ private fun ArtistsTab(
                     title = pluralStringResource(R.plurals.artist_count, artists.size, artists.size),
                 )
             }
-            items(artists, key = { it.key }) { (artist, artistSongs) ->
+            items(artists, key = { it.key }, contentType = { "artist" }) { (artist, artistSongs) ->
                 ArtistRow(
                     name = artist,
                     songCount = artistSongs.size,
@@ -982,7 +1014,7 @@ private fun AlbumsTab(
                     )
                 }
             }
-            items(albums, key = { it.key }) { entry ->
+            items(albums, key = { it.key }, contentType = { "album" }) { entry ->
                 AlbumGridCard(
                     entry = entry,
                     selected = entry.key in selectedKeys,
@@ -1011,7 +1043,7 @@ private fun AlbumsTab(
                     )
                 }
             }
-            items(albums, key = { it.key }) { entry ->
+            items(albums, key = { it.key }, contentType = { "album" }) { entry ->
                 AlbumRow(
                     entry = entry,
                     selected = entry.key in selectedKeys,
@@ -1235,6 +1267,7 @@ private fun DrillDownHeader(
             }
             Spacer(Modifier.weight(1f))
             onMore?.let { more ->
+                val origin = rememberMenuButtonOrigin()
                 // Hangs into the gutter the way the back arrow opposite it
                 // does (that one through the row's 6dp start), so the two
                 // glyphs sit the same distance from their edges.
@@ -1242,8 +1275,12 @@ private fun DrillDownHeader(
                     modifier = Modifier
                         .hangIntoGutter(PAGE_GUTTER - 6.dp)
                         .size(44.dp)
+                        .menuOriginOf(origin)
                         .clip(CircleShape)
-                        .clickable(onClick = more),
+                        .clickable {
+                            origin.record()
+                            more()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.MoreHoriz, stringResource(R.string.more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1371,6 +1408,10 @@ private fun DrillDownSongList(
     onBack: () -> Unit,
     contentPadding: PaddingValues,
 ) {
+    // Keyed by track, not by place: the old `videoId_index` keys changed for
+    // every row below a sort, a filter or an insertion, so the list threw away
+    // and rebuilt rows that had only moved.
+    val songKeys = rememberSongKeys(songs)
     if (viewType == LibraryViewType.GRID) {
         val gridState = rememberLazyGridState()
         LazyVerticalGrid(
@@ -1402,7 +1443,11 @@ private fun DrillDownSongList(
                     onShuffle = onShuffle,
                 )
             }
-            itemsIndexed(songs, key = { index, song -> "${song.videoId}_$index" }) { index, song ->
+            itemsIndexed(
+                songs,
+                key = { index, _ -> songKeys[index] },
+                contentType = { _, _ -> LazyContent.SONG_ROW },
+            ) { index, song ->
                 SongGridCard(
                     song = song,
                     selected = song.videoId in selectedIds,
@@ -1437,7 +1482,11 @@ private fun DrillDownSongList(
                     onShuffle = onShuffle,
                 )
             }
-            itemsIndexed(songs, key = { index, song -> "${song.videoId}_$index" }) { index, song ->
+            itemsIndexed(
+                songs,
+                key = { index, _ -> songKeys[index] },
+                contentType = { _, _ -> LazyContent.SONG_ROW },
+            ) { index, song ->
                 SongRow(
                     song = song,
                     selected = song.videoId in selectedIds,
@@ -1475,7 +1524,7 @@ internal fun Song.matchesSearch(query: String): Boolean =
         artist.contains(query, ignoreCase = true) ||
         albumName?.contains(query, ignoreCase = true) == true
 
-private fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = when (order) {
+internal fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = when (order) {
     LocalMusicSort.TITLE_ASC -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
     LocalMusicSort.TITLE_DESC -> sortedWith(compareByDescending<Song> { it.title.lowercase(Locale.ROOT) })
     LocalMusicSort.DATE_ADDED -> sortedWith(
@@ -1484,6 +1533,15 @@ private fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = whe
     )
     LocalMusicSort.DATE_MODIFIED -> sortedWith(
         compareByDescending<Song> { it.localDateModifiedSeconds ?: Long.MIN_VALUE }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title },
+    )
+    // Album by album, each in disc then track order. Rows with no tag go
+    // after their album's tagged ones, by title; rows with no album last.
+    LocalMusicSort.TRACK_NUMBER -> sortedWith(
+        compareBy<Song> { it.albumName == null }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.albumName.orEmpty() }
+            .thenBy { it.discNumber ?: 1 }
+            .thenBy { it.trackNumber ?: Int.MAX_VALUE }
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title },
     )
 }
@@ -1500,12 +1558,12 @@ private fun LocalSearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     sortOrder: LocalMusicSort,
+    offerTrackNumber: Boolean,
     onSortOrderChange: (LocalMusicSort) -> Unit,
     viewType: LibraryViewType,
     onViewTypeToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var sortMenuOpen by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
     Row(
         modifier = modifier
@@ -1578,46 +1636,40 @@ private fun LocalSearchField(
             )
         }
         Spacer(Modifier.width(2.dp))
-        Box {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable { sortMenuOpen = true },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.Sort,
-                    contentDescription = stringResource(R.string.sort_music),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
-            DropdownMenu(
-                expanded = sortMenuOpen,
-                onDismissRequest = { sortMenuOpen = false },
-            ) {
-                LocalMusicSort.entries.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(option.localizedLabel()) },
-                        trailingIcon = if (option == sortOrder) {
-                            {
-                                Icon(
-                                    Icons.Rounded.Check,
-                                    contentDescription = stringResource(R.string.selected),
-                                    modifier = Modifier.size(18.dp),
-                                )
+        val menuHost = LocalMenuHost.current
+        val sortOrigin = rememberMenuButtonOrigin()
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .menuOriginOf(sortOrigin)
+                .clip(CircleShape)
+                .clickable {
+                    menuHost?.open(sortOrigin.boundsInWindow()) { close ->
+                        val selectedLabel = stringResource(R.string.selected)
+                        LocalMusicSort.entries
+                            .filter { offerTrackNumber || it != LocalMusicSort.TRACK_NUMBER }
+                            .forEach { option ->
+                                MenuChoiceRow(
+                                    label = option.localizedLabel(),
+                                    selected = option == sortOrder,
+                                    ink = MaterialTheme.colorScheme.onSurface,
+                                    accent = MaterialTheme.colorScheme.primary,
+                                    selectedDescription = selectedLabel,
+                                ) {
+                                    onSortOrderChange(option)
+                                    close()
+                                }
                             }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            onSortOrderChange(option)
-                            sortMenuOpen = false
-                        },
-                    )
-                }
-            }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.Sort,
+                contentDescription = stringResource(R.string.sort_music),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(19.dp),
+            )
         }
     }
 }
@@ -1628,6 +1680,7 @@ private fun LocalMusicSort.localizedLabel(): String = when (this) {
     LocalMusicSort.TITLE_DESC -> stringResource(R.string.sort_title_descending)
     LocalMusicSort.DATE_ADDED -> stringResource(R.string.sort_date_added)
     LocalMusicSort.DATE_MODIFIED -> stringResource(R.string.sort_date_modified)
+    LocalMusicSort.TRACK_NUMBER -> stringResource(R.string.sort_track_number)
 }
 
 /** The Downloads-only replacement for the usual search and sort controls. */

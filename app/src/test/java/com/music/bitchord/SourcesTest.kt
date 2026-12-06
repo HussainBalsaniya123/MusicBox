@@ -6,6 +6,9 @@ import com.music.bitchord.data.jiosaavn.prioritizeExplicit
 import com.music.bitchord.data.jiosaavn.selectBestSaavnStream
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.AudioQuality
+import com.music.bitchord.data.settings.DownloadQuality
+import com.music.bitchord.data.settings.permits
 import com.music.bitchord.data.sources.DeviceCodecs
 import com.music.bitchord.data.sources.ModuleSource
 import com.music.bitchord.data.sources.MusicSource
@@ -23,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -95,6 +99,64 @@ class SourcesTest {
         assertEquals(false, atmos.isLossless)
         assertEquals("Dolby Atmos", atmos.summary)
         assertTrue(SourceResolver.worthSwapping(atmos, StreamFormat(codec = "aac", kbps = 332)))
+    }
+
+    @Test
+    fun `every Dolby delivery spelling is classified without inventing Atmos for TrueHD`() {
+        val atmosAliases = listOf(
+            "ac4", "ac-4", "AC4", "eac3-joc", "eac3_joc", "ec3-joc", "dolby-atmos",
+            "eac3", "eac-3", "ec3", "ec-3", "ac3", "ac-3",
+        )
+        atmosAliases.forEach { alias ->
+            val format = StreamFormat(codec = alias, kbps = 259)
+            assertTrue("$alias should be Dolby", format.isDolby)
+            assertTrue("$alias should be Atmos", format.isDolbyAtmos)
+            assertEquals("$alias summary", "Dolby Atmos", format.summary)
+        }
+
+        listOf("truehd", "true-hd", "mlp").forEach { alias ->
+            val format = StreamFormat(codec = alias)
+            assertTrue(format.isDolby)
+            assertFalse(format.isDolbyAtmos)
+            assertEquals(true, format.isLossless)
+            assertEquals("Dolby TrueHD", format.summary)
+        }
+        val mat = StreamFormat(codec = "mat")
+        assertTrue(mat.isDolby)
+        assertFalse(mat.isDolbyAtmos)
+        assertEquals("Dolby MAT", mat.summary)
+    }
+
+    @Test
+    fun `AC4 quality and Atmos modes outrank a generic MP4 container immediately`() {
+        val source = ModuleSource(SourceConfig(kind = SourceKind.MODULE))
+        val url = "https://cdn.example.com/moonlight.mp4"
+
+        assertEquals("ac4", source.codecOf("audio/mp4", "ac4", url))
+        assertEquals("ac4", source.codecOf("audio/ac4", null, url))
+        assertEquals("ac4", source.codecOf("audio/mp4", null, "https://cdn.example.com/moonlight.ac4"))
+        assertEquals(
+            "eac3-joc",
+            source.codecOf("audio/mp4", "best", url, audioModes = listOf("atmos")),
+        )
+        // A specific contradictory payload still wins over a free-text hint.
+        assertEquals("flac", source.codecOf("audio/flac", "Dolby Atmos", url))
+
+        val ac4 = StreamFormat(codec = "ac4", kbps = 259)
+        assertFalse(SourceResolver.worthSwapping(StreamFormat(codec = "flac"), ac4))
+        assertTrue(SourceResolver.worthSwapping(ac4, StreamFormat(codec = "flac")))
+    }
+
+    @Test
+    fun `Tidal segmented FLAC and Atmos are read through their generic MP4 envelope`() {
+        val source = ModuleSource(SourceConfig(kind = SourceKind.MODULE))
+        val playlist = "file:///cache/tidal/playlist.m3u8"
+
+        assertEquals("flac", source.codecOf("audio/mp4", "LOSSLESS", playlist))
+        assertEquals("flac", source.codecOf("audio/mp4", "HI_RES_LOSSLESS", playlist))
+        assertEquals("eac3-joc", source.codecOf("audio/mp4", "DOLBY_ATMOS", playlist))
+        // A real payload codec remains more specific than either tier label.
+        assertEquals("aac", source.codecOf("audio/aac", "LOSSLESS", playlist))
     }
 
     /**
@@ -627,6 +689,96 @@ class SourcesTest {
     }
 
     @Test
+    fun `a YouTube switched off by the user stays off across launches`() {
+        val seeded = SourceRegistry.sourcesForInit(emptyList(), forceJioSaavnOff = true)
+        val switchedOff = seeded.map {
+            if (it.kind == SourceKind.YOUTUBE) it.copy(enabled = false) else it
+        }
+
+        val nextLaunch = SourceRegistry.sourcesForInit(switchedOff, forceJioSaavnOff = false)
+
+        assertFalse(nextLaunch.single { it.kind == SourceKind.YOUTUBE }.enabled)
+    }
+
+    /**
+     * An extension switched off by the listener stays off across launches.
+     *
+     * An extension's row is a `MODULE` row — the same protocol, the same
+     * source implementation — and the retired built-in module used to take
+     * every `MODULE` row with it at launch. The row was then rebuilt from the
+     * installed package, and a rebuilt row arrives *on*: every extension
+     * turned itself back on after every restart.
+     */
+    @Test
+    fun `an extension switched off by the user stays off across launches`() {
+        val extension = SourceConfig(
+            id = "sflx:apple-music",
+            kind = SourceKind.MODULE,
+            label = "Apple Music",
+            baseUrl = "sflx://apple-music",
+            enabled = false,
+        )
+
+        val nextLaunch = SourceRegistry.sourcesForInit(
+            listOf(extension),
+            forceJioSaavnOff = true,
+        )
+
+        val kept = nextLaunch.singleOrNull { it.id == extension.id }
+        assertNotNull("the extension's row was dropped at launch", kept)
+        assertFalse("the extension turned itself back on", kept!!.enabled)
+        assertEquals("Apple Music", kept.label)
+    }
+
+    /**
+     * The retired built-in module index is still retired.
+     *
+     * The exception above is for extensions, which point at `sflx://`. A row
+     * pointing at an ordinary URL is the built-in index this build no longer
+     * carries, and it goes.
+     */
+    @Test
+    fun `the retired built-in module index is still dropped`() {
+        val retired = SourceConfig(
+            id = "module-built-in",
+            kind = SourceKind.MODULE,
+            baseUrl = "https://example.test/modules.json",
+            enabled = true,
+        )
+
+        val nextLaunch = SourceRegistry.sourcesForInit(
+            listOf(retired),
+            forceJioSaavnOff = true,
+        )
+
+        assertNull(nextLaunch.firstOrNull { it.id == retired.id })
+    }
+
+    /**
+     * The playback and download paths ask one question — may YouTube serve
+     * this? — because YouTube is reached directly rather than through the
+     * source list. An addon left on must not answer it.
+     */
+    @Test
+    fun `youtubeEnabled follows only the YouTube row`() {
+        val before = SourceRegistry.configs.value
+        try {
+            SourceRegistry.configs.value = listOf(
+                SourceConfig(kind = SourceKind.YOUTUBE, enabled = true),
+                SourceConfig(kind = SourceKind.ADDON, enabled = true),
+            )
+            assertTrue(SourceRegistry.youtubeEnabled())
+
+            SourceRegistry.configs.value = SourceRegistry.configs.value.map {
+                if (it.kind == SourceKind.YOUTUBE) it.copy(enabled = false) else it
+            }
+            assertFalse(SourceRegistry.youtubeEnabled())
+        } finally {
+            SourceRegistry.configs.value = before
+        }
+    }
+
+    @Test
     fun `disabled JioSaavn and addons are excluded from the source list used by downloads`() {
         val disabledJio = SourceConfig(kind = SourceKind.JIOSAAVN, enabled = false)
         val disabledAddon = SourceConfig(
@@ -774,6 +926,26 @@ class SourcesTest {
         )
     }
 
+    @Test
+    fun `manual video audio switch keeps the explicit edition despite a long visual intro`() {
+        val target = TrackMatcher.Target(
+            "Big Dawgs",
+            "Hanumankind, Kalmi",
+            durationSec = 391,
+            isExplicit = true,
+            isVideo = true,
+        )
+        val clean = song("Big Dawgs", "Hanumankind, Kalmi", "3:11")
+            .copy(videoId = "clean", isExplicit = false)
+        val explicit = song("Big Dawgs", "Hanumankind, Kalmi", "3:11")
+            .copy(videoId = "explicit", isExplicit = true)
+
+        // Both are beyond the ordinary matcher's runtime limit, so the
+        // fallback decides; the clean row listed first must not win.
+        assertNull(TrackMatcher.best(listOf(clean, explicit), target))
+        assertEquals(explicit, TrackMatcher.bestOfficialAudioForVideo(listOf(clean, explicit), target))
+    }
+
     /**
      * A declared tier is a reason to prefer one copy of a recording over
      * another. It is not a reason to play a different recording — the DJ edit
@@ -813,6 +985,144 @@ class SourcesTest {
     }
 
     /**
+     * The Dolby Atmos rung is additive, not a cap: it budgets like Lossless,
+     * every source may still answer, and the request it makes is the immersive
+     * one — the lossless walk with a spatial answer preferred ahead of it. A
+     * track with no spatial master therefore plays its FLAC rather than
+     * failing the rung.
+     */
+    @Test
+    fun `the Dolby Atmos rung budgets like lossless and asks every source`() {
+        val wifi = AppSettings.audioQualityWifi.value
+        val cellular = AppSettings.audioQualityCellular.value
+        val metered = AppSettings.meteredConnection.value
+        AppSettings.meteredConnection.value = null
+        AppSettings.audioQualityWifi.value = AudioQuality.DOLBY
+        try {
+            val request = SourceResolver.requestForNow()
+            assertEquals(StreamRequest.Atmos, request)
+            assertTrue(request.wantsLossless)
+            assertTrue(request.wantsAtmos)
+            assertTrue(AppSettings.wantsDolbyAtmos)
+            SourceKind.entries.forEach { kind -> assertTrue(AudioQuality.DOLBY.permits(kind)) }
+        } finally {
+            AppSettings.audioQualityWifi.value = wifi
+            AppSettings.audioQualityCellular.value = cellular
+            AppSettings.meteredConnection.value = metered
+        }
+    }
+
+    /**
+     * The two questions stay apart: the stream being played and the file being
+     * kept are asked separately, and neither decides the other.
+     *
+     * This is the bug the request-scoped signal exists to kill. The signal used
+     * to be one setting read by everything, so a Lossless *download* was
+     * served an Atmos file on any connection whose streaming rung was Dolby —
+     * the file was not the one the rung named.
+     */
+    @Test
+    fun `the streaming rung and the download rung are asked separately`() {
+        val wifi = AppSettings.audioQualityWifi.value
+        val cellular = AppSettings.audioQualityCellular.value
+        val metered = AppSettings.meteredConnection.value
+        AppSettings.meteredConnection.value = null
+        AppSettings.audioQualityWifi.value = AudioQuality.DOLBY
+        try {
+            assertFalse(SourceResolver.requestForDownload(DownloadQuality.LOSSLESS).wantsAtmos)
+            assertTrue(SourceResolver.requestForDownload(DownloadQuality.DOLBY).wantsAtmos)
+        } finally {
+            AppSettings.audioQualityWifi.value = wifi
+            AppSettings.audioQualityCellular.value = cellular
+            AppSettings.meteredConnection.value = metered
+        }
+    }
+
+    /**
+     * A phone with no hardware Dolby decoder does not get the spatial mix.
+     *
+     * E-AC-3 in six channels, decoded in software, costs whole cores for as
+     * long as it plays — and that is the one thing in the app that burns CPU
+     * while the screen is off and nothing is happening. The rung's own
+     * fallback is the lossless walk, so that is what it falls back to.
+     */
+    @Test
+    fun `the Dolby Atmos rung falls back to lossless when the decoder is software only`() {
+        DeviceCodecs.forcedHardware = false
+        val wifi = AppSettings.audioQualityWifi.value
+        val cellular = AppSettings.audioQualityCellular.value
+        val metered = AppSettings.meteredConnection.value
+        val unsupported = AppSettings.unsupportedDolbyAtmos.value
+        AppSettings.meteredConnection.value = null
+        AppSettings.audioQualityWifi.value = AudioQuality.DOLBY
+        AppSettings.unsupportedDolbyAtmos.value = false
+        try {
+            val request = SourceResolver.requestForNow()
+            assertEquals(StreamRequest.Lossless, request)
+            assertFalse(request.wantsAtmos)
+            assertTrue(request.wantsLossless)
+        } finally {
+            DeviceCodecs.forcedHardware = null
+            AppSettings.audioQualityWifi.value = wifi
+            AppSettings.audioQualityCellular.value = cellular
+            AppSettings.meteredConnection.value = metered
+            AppSettings.unsupportedDolbyAtmos.value = unsupported
+        }
+    }
+
+    @Test
+    fun `software Atmos requires the unsupported-device opt-in and a real decoder`() {
+        DeviceCodecs.forcedHardware = false
+        DeviceCodecs.forced = true
+        val wifi = AppSettings.audioQualityWifi.value
+        val cellular = AppSettings.audioQualityCellular.value
+        val metered = AppSettings.meteredConnection.value
+        val unsupported = AppSettings.unsupportedDolbyAtmos.value
+        AppSettings.meteredConnection.value = null
+        AppSettings.audioQualityWifi.value = AudioQuality.DOLBY
+        AppSettings.unsupportedDolbyAtmos.value = true
+        try {
+            assertEquals(StreamRequest.Atmos, SourceResolver.requestForNow())
+            assertEquals(StreamRequest.Atmos, SourceResolver.requestForDownload(DownloadQuality.DOLBY))
+
+            // The preference cannot invent a decoder on a phone where even
+            // the bundled software decoder is unavailable.
+            DeviceCodecs.forced = false
+            assertEquals(StreamRequest.Lossless, SourceResolver.requestForNow())
+            assertEquals(StreamRequest.Lossless, SourceResolver.requestForDownload(DownloadQuality.DOLBY))
+        } finally {
+            DeviceCodecs.forcedHardware = null
+            DeviceCodecs.forced = null
+            AppSettings.audioQualityWifi.value = wifi
+            AppSettings.audioQualityCellular.value = cellular
+            AppSettings.meteredConnection.value = metered
+            AppSettings.unsupportedDolbyAtmos.value = unsupported
+        }
+    }
+
+    /**
+     * The rung is a statement even with the master switch off — that switch
+     * is a standing preference, the rung is what the listener picked for this
+     * connection, and a rung labelled Dolby Atmos must not serve stereo while
+     * the switch is what decides.
+     */
+    @Test
+    fun `the Dolby Atmos rung is what asks for Atmos`() {
+        val wifi = AppSettings.audioQualityWifi.value
+        val cellular = AppSettings.audioQualityCellular.value
+        val metered = AppSettings.meteredConnection.value
+        AppSettings.meteredConnection.value = null
+        AppSettings.audioQualityWifi.value = AudioQuality.DOLBY
+        try {
+            assertTrue(AppSettings.wantsDolbyAtmos)
+        } finally {
+            AppSettings.audioQualityWifi.value = wifi
+            AppSettings.audioQualityCellular.value = cellular
+            AppSettings.meteredConnection.value = metered
+        }
+    }
+
+    /**
      * The case this whole path exists for, and the one it shipped wrong.
      *
      * Tidal publishes the immersive mix as its own row — same recording, same
@@ -826,7 +1136,10 @@ class SourcesTest {
     @Test
     fun `prefers the immersive row over a lossless one when Atmos is wanted`() {
         DeviceCodecs.forced = true
-        AppSettings.dolbyAtmos.value = true
+        val wifi = AppSettings.audioQualityWifi.value
+        // The rung *is* the request now: there is no separate switch, which is
+        // what stops Lossless serving a spatial mix.
+        AppSettings.audioQualityWifi.value = AudioQuality.DOLBY
         try {
             val target = TrackMatcher.Target("Gehra Hua", "Shashwat Sachdev", durationSec = 362)
             val stereo = song("Gehra Hua", "Shashwat Sachdev", duration = "6:02")
@@ -840,14 +1153,19 @@ class SourcesTest {
             )
         } finally {
             DeviceCodecs.forced = null
+            // Restored, not left at Dolby: the rung is read by everything that
+            // asks for a stream, so a test that changes it changes what the
+            // next test in this class is testing.
+            AppSettings.audioQualityWifi.value = wifi
         }
     }
 
-    /** Switched off, the immersive row is just a row and lossless decides again. */
+    /** A rung that does not ask for Atmos is just a row, and lossless decides again. */
     @Test
-    fun `ignores the immersive row when the Atmos setting is off`() {
+    fun `ignores the immersive row when the rung does not ask for Atmos`() {
         DeviceCodecs.forced = true
-        AppSettings.dolbyAtmos.value = false
+        val wifi = AppSettings.audioQualityWifi.value
+        AppSettings.audioQualityWifi.value = AudioQuality.LOSSLESS
         try {
             val target = TrackMatcher.Target("Gehra Hua", "Shashwat Sachdev", durationSec = 362)
             val stereo = song("Gehra Hua", "Shashwat Sachdev", duration = "6:02")
@@ -861,7 +1179,7 @@ class SourcesTest {
             )
         } finally {
             DeviceCodecs.forced = null
-            AppSettings.dolbyAtmos.value = true
+            AppSettings.audioQualityWifi.value = wifi
         }
     }
 
@@ -873,12 +1191,21 @@ class SourcesTest {
      */
     @Test
     fun `always swaps to lossless`() {
-        val youtube = StreamFormat(codec = "opus", kbps = 160)
-        assertTrue(SourceResolver.worthSwapping(StreamFormat(codec = "flac"), youtube))
-        // Even against a lossy stream that is nominally the higher bitrate.
-        assertTrue(
-            SourceResolver.worthSwapping(StreamFormat(codec = "flac"), StreamFormat(codec = "aac", kbps = 320)),
-        )
+        val wifi = AppSettings.audioQualityWifi.value
+        // Pinned, because what is "worth swapping to" depends on what was asked
+        // for: on a Dolby rung a FLAC is a downgrade, which is the opposite
+        // question to the one this test asks.
+        AppSettings.audioQualityWifi.value = AudioQuality.LOSSLESS
+        try {
+            val youtube = StreamFormat(codec = "opus", kbps = 160)
+            assertTrue(SourceResolver.worthSwapping(StreamFormat(codec = "flac"), youtube))
+            // Even against a lossy stream that is nominally the higher bitrate.
+            assertTrue(
+                SourceResolver.worthSwapping(StreamFormat(codec = "flac"), StreamFormat(codec = "aac", kbps = 320)),
+            )
+        } finally {
+            AppSettings.audioQualityWifi.value = wifi
+        }
     }
 
     /**
@@ -1128,6 +1455,40 @@ class SourcesTest {
         assertFalse(SourceKind.YOUTUBE.worthPrefetching)
     }
 
+    /**
+     * With YouTube on, only the sources ranked above it may serve a YouTube
+     * track: asking YouTube to substitute for itself is a walk with no point,
+     * and everything below it (nothing, by rank) would be worse by definition.
+     */
+    @Test
+    fun `the sources tried for a YouTube track are the ones ranked above YouTube`() {
+        val addon = FakeSource("Ricky's Addon", 0, StreamFormat("flac"), kind = SourceKind.ADDON)
+        val jio = FakeSource("JioSaavn", 0, StreamFormat("mp4", kbps = 320))
+        val youtube = FakeSource("YouTube Music", 0, null, kind = SourceKind.YOUTUBE)
+
+        assertEquals(
+            listOf<MusicSource>(addon, jio),
+            SourceResolver.candidatesForYouTube(listOf(addon, jio, youtube)),
+        )
+    }
+
+    /**
+     * Switched off, YouTube stops being the rung the others are measured
+     * against, so every enabled source is a candidate — which is what makes the
+     * remaining addons the only answer rather than merely the preferred one.
+     */
+    @Test
+    fun `with YouTube off every enabled source is a candidate`() {
+        val addon = FakeSource("Ricky's Addon", 0, StreamFormat("flac"), kind = SourceKind.ADDON)
+        val jio = FakeSource("JioSaavn", 0, StreamFormat("mp4", kbps = 320))
+
+        assertEquals(
+            listOf<MusicSource>(addon, jio),
+            SourceResolver.candidatesForYouTube(listOf(addon, jio)),
+        )
+        assertTrue(SourceResolver.candidatesForYouTube(emptyList()).isEmpty())
+    }
+
     // ---- Racing the sources -------------------------------------------------
 
     /**
@@ -1158,6 +1519,7 @@ class SourcesTest {
             limit: Int,
             waitForAll: Boolean,
             request: StreamRequest?,
+            target: TrackMatcher.Target?,
         ): List<Song> {
             asked = true
             try {
@@ -1200,6 +1562,17 @@ class SourcesTest {
         val target = TrackMatcher.Target("Brown Rang", "Yo Yo Honey Singh", durationSec = 175)
 
         assertNull(SourceResolver.bestAcross(listOf(source), target, StreamRequest.Best))
+    }
+
+    @Test
+    fun `a lossy request refuses a source that answers with lossless or Atmos`() = runBlocking {
+        // Qobuz publishes only FLAC tiers. Medium must make that source
+        // decline, not fetch its largest file because it outranks the others.
+        val qobuz = FakeSource("Qobuz", 0, StreamFormat("flac", bitDepth = 24), kind = SourceKind.MODULE)
+        assertNull(SourceResolver.bestAcross(listOf(qobuz), raceTarget(), StreamRequest.Best))
+
+        val atmos = FakeSource("Tidal", 0, StreamFormat("eac3-joc"), kind = SourceKind.MODULE)
+        assertNull(SourceResolver.bestAcross(listOf(atmos), raceTarget(), StreamRequest.Best))
     }
 
     /**
@@ -1296,6 +1669,9 @@ class SourcesTest {
      */
     @Test
     fun `patient upgrade chooses the better later answer`() = runBlocking {
+        val wifi = AppSettings.audioQualityWifi.value
+        AppSettings.audioQualityWifi.value = AudioQuality.LOSSLESS
+        try {
         val playing = StreamFormat(codec = "opus", kbps = 141)
         val slowLossless = FakeSource("Ricky's Addon", answerAfterMs = 200, format = StreamFormat("flac"))
         val quickLossy = FakeSource("JioSaavn", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
@@ -1309,6 +1685,94 @@ class SourcesTest {
         assertEquals("Ricky's Addon", source.displayName)
         assertEquals("flac", stream.format.codec)
         assertFalse("the patient lookup cancelled the later source", slowLossless.cancelled)
+        } finally {
+            AppSettings.audioQualityWifi.value = wifi
+        }
+    }
+
+    @Test
+    fun `strict length reaches a stream when the catalogue omits the runtime`() = runBlocking {
+        // Amazon's live showSearch response names the exact Barry Bonds track
+        // but reports duration_ms=0. Rejecting that as a length mismatch meant
+        // the resolver never called getTrackStreamUrl at all.
+        val amazon = FakeSource(
+            displayName = "Amazon",
+            answerAfterMs = 0,
+            format = StreamFormat("flac"),
+            kind = SourceKind.MODULE,
+            candidates = listOf(
+                song("Barry Bonds [feat. Lil Wayne]", "Kanye West feat. Lil Wayne", null)
+                    .copy(videoId = "B073T6VWYT"),
+            ),
+        )
+        val target = TrackMatcher.Target(
+            "Barry Bonds (feat. Lil Wayne)",
+            "Kanye West",
+            durationSec = 205,
+        )
+
+        val stream = SourceResolver.bestAcross(
+            listOf(amazon), target, StreamRequest.Lossless, strictLength = true,
+        )
+
+        assertNotNull("an unknown duration is not a stated mismatch", stream)
+        assertEquals("https://Amazon/B073T6VWYT", stream?.second?.url)
+    }
+
+    @Test
+    fun `strict length still refuses a stated mismatch`() = runBlocking {
+        val source = FakeSource(
+            displayName = "Amazon",
+            answerAfterMs = 0,
+            format = StreamFormat("flac"),
+            kind = SourceKind.MODULE,
+            candidates = listOf(song(RACE_TITLE, RACE_ARTIST, "2:10")),
+        )
+
+        assertNull(
+            SourceResolver.bestAcross(
+                listOf(source), raceTarget(), StreamRequest.Lossless, strictLength = true,
+            ),
+        )
+    }
+
+    /**
+     * The patient path is not allowed to be infinitely patient. A queued track
+     * can be minutes away, not hours, and a source whose stream is a conversion
+     * job can outlast the track in front of it. The budget keeps the best
+     * answer that arrived in time and drops the rest.
+     */
+    @Test
+    fun `a patient search stops at its budget and keeps what arrived`() = runBlocking {
+        val quickLossy = FakeSource("JioSaavn", answerAfterMs = 0, format = StreamFormat("mp4", kbps = 320))
+        val slowLossless = FakeSource("Ricky's Addon", answerAfterMs = 2_000, format = StreamFormat("flac"))
+        val (source, stream) = SourceResolver.bestAcross(
+            listOf(quickLossy, slowLossless),
+            raceTarget(),
+            StreamRequest.Lossless,
+            waitForAll = true,
+            waitMs = 300,
+        )!!
+        assertEquals("JioSaavn", source.displayName)
+        assertEquals(320, stream.format.kbps)
+        assertTrue("the budget left the slow source running", slowLossless.cancelled)
+    }
+
+    /** Nothing answered inside the budget: that is a miss for now, not a hang. */
+    @Test
+    fun `a patient search with no answer in budget reports nothing`() = runBlocking {
+        val a = FakeSource("Ricky's Addon", answerAfterMs = 2_000, format = StreamFormat("flac"))
+        val b = FakeSource("JioSaavn", answerAfterMs = 2_000, format = StreamFormat("mp4", kbps = 320))
+        assertNull(
+            SourceResolver.bestAcross(
+                listOf(a, b),
+                raceTarget(),
+                StreamRequest.Lossless,
+                waitForAll = true,
+                waitMs = 150,
+            ),
+        )
+        assertTrue("the budget left a source running", a.cancelled && b.cancelled)
     }
 
     @Test

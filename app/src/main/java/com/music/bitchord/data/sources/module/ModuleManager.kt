@@ -3,6 +3,7 @@ package com.music.bitchord.data.sources.module
 import android.util.Log
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.sources.mornye.SflxHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.Request
 
 /**
@@ -131,7 +136,14 @@ class ModuleManager {
 
                 TrackLog.d(TAG, "▶ fetchIndex(${redactModuleUrl(sourceUrl)})")
                 runCatching {
-                    val request = Request.Builder().url(sourceUrl).build()
+                    val request = Request.Builder()
+                        .url(sourceUrl)
+                        .apply {
+                            if (sourceUrl.startsWith(AurisModuleIdentity.HOST)) {
+                                header("X-Auris-Host", AurisModuleIdentity.KEY)
+                            }
+                        }
+                        .build()
                     Http.client.newCall(request).execute().use { resp ->
                         if (!resp.isSuccessful) {
                             throw Exception("HTTP ${resp.code} from ${redactModuleUrl(sourceUrl)}")
@@ -192,6 +204,13 @@ class ModuleManager {
         module: SpineModule,
         resolveBaseUrl: suspend (String) -> String,
     ): Result<LoadedModule> = withContext(Dispatchers.IO) {
+        // That prefix names an installed extension's engines, which SflxHost
+        // loads itself; an index declaring it would take over that slot.
+        if (module.id.startsWith(SflxHost.MODULE_PREFIX)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Module id ${module.id} uses a reserved prefix"),
+            )
+        }
         val cached = loadedModules[module.id]
         if (cached != null) {
             if (QuickJsExecutor.isLoaded(module.id)) {
@@ -215,7 +234,14 @@ class ModuleManager {
             }
 
             TrackLog.d(TAG, "  Resolved download URL: ${redactModuleUrl(downloadUrl)}")
-            val request = Request.Builder().url(downloadUrl).build()
+            val request = Request.Builder()
+                .url(downloadUrl)
+                .apply {
+                    if (downloadUrl.startsWith(AurisModuleIdentity.HOST)) {
+                        header("X-Auris-Host", AurisModuleIdentity.KEY)
+                    }
+                }
+                .build()
             val jsCode = Http.client.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     throw Exception("HTTP ${resp.code} downloading module ${module.id}")
@@ -265,7 +291,7 @@ class ModuleManager {
             val result = QuickJsExecutor.callExport(
                 moduleId = loaded.module.id,
                 functionName = "searchTracks",
-                args = listOf("\"$query\"", limit.toString(), contextArg),
+                args = listOf(jsString(query), limit.toString(), contextArg),
             ).getOrThrow()
             json.decodeFromString<ModuleSearchResponse>(result).also {
                 TrackLog.d(TAG, "  ✓ Parsed ${it.tracks.size} tracks (total=${it.total})")
@@ -311,7 +337,7 @@ class ModuleManager {
             val result = QuickJsExecutor.callExport(
                 moduleId = loaded.module.id,
                 functionName = "getTrackStreamUrl",
-                args = listOf("\"$trackId\"", "\"$quality\"", contextArg),
+                args = listOf(jsString(trackId), jsString(quality), contextArg),
             ).getOrThrow()
             json.decodeFromString<ModuleStreamResponse>(result).also {
                 TrackLog.d(TAG, "  ✓ streamUrl=${it.streamUrl?.take(100) ?: "<none>"} quality=${it.track?.audioQuality}")
@@ -353,12 +379,25 @@ class ModuleManager {
      * out of it: every lookup landed on undefined and fell through to the
      * module's own default. Silent, and worth exactly one misplaced brace.
      */
-    private fun contextArg(settings: Map<String, String>): String =
-        settings.entries.joinToString(
-            separator = ",",
-            prefix = "{settings:{",
-            postfix = "}}",
-        ) { (key, value) -> "\"$key\":{\"value\":\"$value\"}" }
+    internal fun contextArg(settings: Map<String, String>): String {
+        // Built as JSON, which is valid JavaScript: a quote or a backslash in a
+        // setting's value stays inside its string instead of ending it.
+        val settingsJson = buildJsonObject {
+            settings.forEach { (key, value) -> putJsonObject(key) { put("value", value) } }
+        }
+        // The app identity is what lets an Auris-locked module tell this
+        // host from every other module runtime. It sits beside the module
+        // settings, so a module that ignores it is unaffected.
+        return "{\"app\":${AurisModuleIdentity.json},\"settings\":$settingsJson}"
+    }
+
+    /**
+     * [value] as a JavaScript string literal. The arguments are spliced into
+     * the source [QuickJsExecutor] evaluates, so a title with a `"` or a `\`
+     * in it must be escaped, or the call is a syntax error at best and runs
+     * whatever the rest of the title says at worst. JSON strings are valid JS.
+     */
+    internal fun jsString(value: String): String = JsonPrimitive(value).toString()
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
 

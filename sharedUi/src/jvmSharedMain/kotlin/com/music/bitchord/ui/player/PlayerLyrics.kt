@@ -86,11 +86,13 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -117,6 +119,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.playback.PlaybackPosition
+import com.music.bitchord.ui.components.forText
+import com.music.bitchord.ui.components.isRtlText
 import com.music.bitchord.sharedui.resources.*
 import com.music.bitchord.data.lyrics.CharGrowth
 import com.music.bitchord.data.lyrics.isGeniusSectionHeader
@@ -151,7 +155,7 @@ import kotlinx.coroutines.launch
  * it as far down as the panel does left the words ahead of the highlight hard
  * to read at a glance.
  */
-private const val UNSUNG_ALPHA = 0.45f
+private const val UNSUNG_ALPHA = 0.55f
 private const val UNSUNG_ALPHA_STRIP = 0.55f
 
 /**
@@ -192,6 +196,31 @@ private val GLOW_RADIUS = 6.dp
 private val GLOW_ROOM = 10.dp
 
 /**
+ * Group alpha in a layer that reaches [outset] past the node on every side.
+ *
+ * `graphicsLayer { alpha }` puts the node in a layer exactly its own size, so a
+ * blur spreading out of it is cut off square at the edges. The one-line strip
+ * has no [GLOW_ROOM] inside its line to spread into (that padding would push
+ * it off its row), so its glow takes the room here instead: one layer, the
+ * line plus the margin, and only while the glow is showing.
+ */
+private fun Modifier.alphaLayerWithOutset(alpha: () -> Float, outset: Dp): Modifier = drawWithCache {
+    val outsetPx = outset.toPx()
+    val bounds = Rect(-outsetPx, -outsetPx, size.width + outsetPx, size.height + outsetPx)
+    val paint = Paint()
+    onDrawWithContent {
+        paint.alpha = alpha()
+        val canvas = drawContext.canvas
+        canvas.saveLayer(bounds, paint)
+        try {
+            drawContent()
+        } finally {
+            canvas.restore()
+        }
+    }
+}
+
+/**
  * How the answering vocal is drawn: smaller than the lead and a shade behind
  * it, the way Apple Music hangs a backing line under the one it answers.
  *
@@ -212,9 +241,6 @@ private const val BACKING_OPEN_MS = 400
 private const val PHASE_BEFORE = 0
 private const val PHASE_MOVING = 1
 private const val PHASE_AFTER = 2
-
-/** An instrumental break that is playing, so its fill is read off the clock. */
-private const val GAP_RUNNING = -1f
 
 /**
  * How far ahead of its first word the answering voice starts to open: far
@@ -342,18 +368,15 @@ private const val INACTIVE_SCALE = 0.98f
 private const val PRESSED_SCALE = 0.96f
 
 /**
- * The break between verses, counted out rather than marked.
+ * The break between verses, breathed rather than marked — see
+ * [LyricGapMotion] for what the cluster does and where those numbers come from.
  *
  * Sized off the same 34sp the lines are set in, so a break sits in the list at
- * the weight of the words either side of it. [GAP_DOT_REST] is what an unlit
- * dot still shows: enough to say how many are coming, not enough to be read as
- * already counted.
+ * the weight of the words either side of it: a dot is 0.4em across and the
+ * space between two is twice 0.08em.
  */
-private const val GAP_DOTS = 3
-private val GAP_DOT_SIZE = 13.dp
-private val GAP_DOT_GAP = 5.dp
-private const val GAP_DOT_REST = 0.25f
-private const val GAP_REST_SCALE = 0.76f
+private val GAP_DOT_SIZE = 13.6.dp
+private val GAP_DOT_GAP = 5.44.dp
 
 /** How long the panel takes to settle on a new line, and how far ahead it starts. */
 private const val SCROLL_LEAD_MIN_MS = 350L
@@ -429,6 +452,9 @@ private val CONTROLS_SCROLL_SLOP = 20.dp
 
 private const val LYRICS_UNAVAILABLE_HOLD_MS = 5_000L
 private const val LYRICS_UNAVAILABLE_FADE_MS = 900
+
+/** The lyrics action discs' 34 dp, and a little air above them. */
+private val LYRICS_DISC_CLEARANCE = 40.dp
 internal sealed interface LyricsTranslationUiState {
     data object Idle : LyricsTranslationUiState
     data object Loading : LyricsTranslationUiState
@@ -458,6 +484,10 @@ private data class TranslationParticle(
  * The link is absent where it has nothing to open: a line that only says the
  * lookup is still running is a fact, and one that says there are no lyrics is a
  * finding rather than a choice.
+ *
+ * In the player's ink, like the rest of the panel: this line names where the
+ * lyrics came from, and it sat over the artwork in white while everything
+ * around it had already taken the cover's colour.
  */
 @Composable
 internal fun LyricsStatusWithChange(
@@ -467,6 +497,7 @@ internal fun LyricsStatusWithChange(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
+    val ink = LocalPlayerLyricsSource.current.value
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -474,7 +505,7 @@ internal fun LyricsStatusWithChange(
         Text(
             text = status,
             style = MaterialTheme.typography.titleMedium,
-            color = Color.White.copy(alpha = 0.55f),
+            color = ink.copy(alpha = 0.55f),
             textDecoration = if (onStatusClick != null) TextDecoration.Underline else null,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -576,7 +607,17 @@ internal class LyricPlayhead(
      * without saying so would look like a reading gone wrong.
      */
     val discontinuity: Long
-        get() = (position.seeks.toLong() shl 32) or (offsetMs.value.toLong() and 0xFFFF_FFFFL)
+        get() = (position.sampledSeeks.toLong() shl 32) or (offsetMs.value.toLong() and 0xFFFF_FFFFL)
+
+    fun reading(isPlaying: Boolean): LyricClockReading {
+        val sampledAt = sampledAtNanos
+        return LyricClockReading(
+            positionMs = positionMs,
+            sampledAtMs = if (sampledAt > 0L) nanosToMs(sampledAt) else Double.NaN,
+            discontinuity = discontinuity,
+            isPlaying = (position.isPlaying ?: isPlaying) && position.advancing,
+        )
+    }
 }
 
 @Composable
@@ -605,20 +646,20 @@ private fun rememberLyricClock(
     trackKey: Any,
     playhead: LyricPlayhead,
     isPlaying: Boolean,
+    active: Boolean = true,
 ): MutableLongState {
     val clock = remember(trackKey) {
         mutableLongStateOf(Snapshot.withoutReadObservation { playhead.positionMs })
     }
     val engine = remember(trackKey) { LyricClock(clock.longValue) }
 
-    // Not moving: each reading is the truth, including a seek made while paused.
-    // Followed off the snapshot rather than read here, so a reading recomposes
-    // nothing.
-    if (!isPlaying) {
-        LaunchedEffect(engine, playhead) {
-            snapshotFlow { playhead.positionMs }.collect { positionMs ->
-                engine.hold(positionMs, nanosToMs(System.nanoTime()))
-                clock.longValue = positionMs
+    // Observe transport state with the reading, not the lifetime of a paused composition branch.
+    // Includes stopped seeks/offset changes even when the reported position itself is unchanged.
+    val foreground = rememberIsForeground()
+    LaunchedEffect(engine, playhead, isPlaying, active, foreground) {
+        snapshotFlow { playhead.reading(isPlaying) }.collect { reading ->
+            engine.observe(reading, nanosToMs(System.nanoTime()), active && foreground)?.let {
+                clock.longValue = it
             }
         }
     }
@@ -635,9 +676,8 @@ private fun rememberLyricClock(
     // One loop for the whole run, reading the playhead itself. Keyed on the
     // reading instead, every reading restarted it, and each restart spent a
     // frame waiting for its first frame time — a hitch twice a second.
-    val foreground = rememberIsForeground()
-    LaunchedEffect(engine, playhead, isPlaying, foreground) {
-        if (!isPlaying || !foreground) return@LaunchedEffect
+    LaunchedEffect(engine, playhead, isPlaying, active, foreground) {
+        if (!isPlaying || !active || !foreground) return@LaunchedEffect
         engine.restart()
         while (true) {
             withFrameNanos { frameNanos ->
@@ -647,13 +687,7 @@ private fun rememberLyricClock(
                 // two are seconds apart and the real clock is used instead.
                 val system = System.nanoTime()
                 val now = if (abs(system - frameNanos) < SAME_CLOCK_NANOS) frameNanos else system
-                val sampledAt = playhead.sampledAtNanos
-                clock.longValue = engine.frame(
-                    nowMs = nanosToMs(now),
-                    reportedMs = playhead.positionMs,
-                    sampledAtMs = if (sampledAt > 0L) nanosToMs(sampledAt) else Double.NaN,
-                    discontinuity = playhead.discontinuity,
-                )
+                clock.longValue = engine.frame(nanosToMs(now), playhead.reading(isPlaying))
             }
         }
     }
@@ -700,6 +734,11 @@ private fun SweptLyricLine(
     glowAlpha: Float = 0f,
     glowRadius: Dp = GLOW_RADIUS,
     glowRoom: Dp = 0.dp,
+    /**
+     * Room the glow's alpha layer reaches past the line, for a caller with no
+     * [glowRoom] inside the line to give it; see [alphaLayerWithOutset].
+     */
+    glowLayerOutset: Dp = 0.dp,
     feather: Boolean = false,
     rise: Boolean = true,
     alignEnd: Boolean = false,
@@ -816,7 +855,7 @@ private fun SweptLyricLine(
     ) {
         Text(
             text = line.text,
-            style = style,
+            style = style.forText(line.text),
             color = ink.copy(alpha = dimAlpha),
             maxLines = maxLines,
             overflow = overflow,
@@ -824,14 +863,18 @@ private fun SweptLyricLine(
             modifier = riseAgainst(room),
         )
         if (glowAlpha > 0.01f) {
+            val glowAlphaLayer = if (glowLayerOutset > 0.dp) {
+                Modifier.alphaLayerWithOutset(alpha = { glowAlpha }, outset = glowLayerOutset)
+            } else {
+                Modifier.graphicsLayer { alpha = glowAlpha }
+            }
             Text(
                 text = line.text,
-                style = style,
+                style = style.forText(line.text),
                 color = ink,
                 maxLines = maxLines,
                 overflow = overflow,
-                modifier = Modifier
-                    .graphicsLayer { alpha = glowAlpha }
+                modifier = glowAlphaLayer
                     .blur(glowRadius, BlurredEdgeTreatment.Unbounded)
                     .then(room)
                     // Each letter is masked to its own brightness with DstIn,
@@ -858,7 +901,7 @@ private fun SweptLyricLine(
         }
         Text(
             text = line.text,
-            style = style,
+            style = style.forText(line.text),
             color = ink,
             maxLines = maxLines,
             overflow = overflow,
@@ -1249,6 +1292,10 @@ private fun ContentDrawScope.sweepTo(
  * see [CircleGlyph]. Its own composable rather than a [CircleGlyph] call
  * because it has a fourth state the others do not: a request in flight, which
  * takes the icon's place rather than sitting beside it.
+ *
+ * Lit in the player's ink, like the rest of the player's controls: the discs
+ * sit over the artwork, and a disc that kept to white while everything around
+ * it followed the cover was the one thing in the panel that did not belong.
  */
 @Composable
 internal fun TranslationToggleButton(
@@ -1257,11 +1304,12 @@ internal fun TranslationToggleButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val ink = LocalPlayerLyricsButtons.current.value
     val active = showingTranslation || state is LyricsTranslationUiState.Loading
     val tint = when {
-        !enabled || state is LyricsTranslationUiState.SameLanguage -> Color.White.copy(alpha = 0.42f)
-        active -> Color.White
-        else -> Color.White.copy(alpha = 0.78f)
+        !enabled || state is LyricsTranslationUiState.SameLanguage -> ink.copy(alpha = 0.42f)
+        active -> ink
+        else -> ink.copy(alpha = 0.78f)
     }
     val discAlpha by animateFloatAsState(
         targetValue = if (active) 0.34f else 0.18f,
@@ -1271,7 +1319,7 @@ internal fun TranslationToggleButton(
         modifier = Modifier
             .size(34.dp)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = discAlpha))
+            .background(ink.copy(alpha = discAlpha))
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
@@ -1308,11 +1356,12 @@ internal fun RomanizationToggleButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val ink = LocalPlayerLyricsButtons.current.value
     val active = showingRomanization || state is LyricsTranslationUiState.Loading
     val tint = when {
-        !enabled || state is LyricsTranslationUiState.SameLanguage -> Color.White.copy(alpha = 0.42f)
-        active -> Color.White
-        else -> Color.White.copy(alpha = 0.78f)
+        !enabled || state is LyricsTranslationUiState.SameLanguage -> ink.copy(alpha = 0.42f)
+        active -> ink
+        else -> ink.copy(alpha = 0.78f)
     }
     val discAlpha by animateFloatAsState(
         targetValue = if (active) 0.34f else 0.18f,
@@ -1322,7 +1371,7 @@ internal fun RomanizationToggleButton(
         modifier = Modifier
             .size(34.dp)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = discAlpha))
+            .background(ink.copy(alpha = discAlpha))
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
@@ -1362,10 +1411,11 @@ internal fun SingMicButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val ink = LocalPlayerLyricsButtons.current.value
     val tint = when {
-        !enabled -> Color.White.copy(alpha = 0.42f)
-        singActive -> Color.White
-        else -> Color.White.copy(alpha = 0.78f)
+        !enabled -> ink.copy(alpha = 0.42f)
+        singActive -> ink
+        else -> ink.copy(alpha = 0.78f)
     }
     val discAlpha by animateFloatAsState(
         targetValue = if (singActive) 0.34f else 0.18f,
@@ -1375,7 +1425,7 @@ internal fun SingMicButton(
         modifier = Modifier
             .size(34.dp)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = discAlpha))
+            .background(ink.copy(alpha = discAlpha))
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
@@ -1488,15 +1538,32 @@ private fun Modifier.lyricParticles(
  * as it took to find out that it did.
  */
 @Composable
-private fun LyricsSkeleton(modifier: Modifier = Modifier) {
-    val sweep = rememberInfiniteTransition(label = "lyricsSkeleton").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween(SKELETON_PERIOD_MS, easing = LinearEasing),
-        ),
-        label = "sweep",
-    )
+private fun LyricsSkeleton(
+    modifier: Modifier = Modifier,
+    /**
+     * False while the panel is kept offscreen as a warm layout. The sweep is
+     * an infinite animation, and one that kept running behind an invisible
+     * panel asked for a new frame on every vsync for as long as the lookup
+     * took — frames that drew nothing anyone could see.
+     */
+    animated: Boolean = true,
+) {
+    // Under "reduce animation" the bars are still there, with one fixed
+    // highlight instead of a full-width band sweeping the panel on every frame
+    // for as long as the lookup takes.
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val sweep: State<Float> = if (reduceAnimation || !animated) {
+        remember { mutableStateOf(0.5f) }
+    } else {
+        rememberInfiniteTransition(label = "lyricsSkeleton").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                tween(SKELETON_PERIOD_MS, easing = LinearEasing),
+            ),
+            label = "sweep",
+        )
+    }
     BoxWithConstraints(
         // No gutter of its own: the list this stands in for bleeds out to the
         // panel's full width and puts the gutter back as content padding, so
@@ -1623,10 +1690,26 @@ internal fun LyricsPanel(
     onPickLine: (Int) -> Unit = {},
     /** Tap while picking: add or drop that line. */
     onTogglePick: (Int) -> Unit = {},
+    /**
+     * Whether the action discs float over the foot of this panel while its
+     * controls are shown — the portrait player's arrangement. Elsewhere they
+     * sit beside the lines, and the panel keeps its full height.
+     */
+    discsFloatOver: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val panelPlaying = isPlaying && active
-    val clock = rememberLyricClock(trackKey, playhead, panelPlaying)
+    // The romanize / sing / translate discs float over the foot of the panel
+    // while its controls are shown. Lines fade out above them instead of
+    // running underneath, on the discs' own fade (see NowPlayingPanels). Read
+    // in the draw phase only, so this never relays the list or loses a line.
+    val discsShown = discsFloatOver && controlsOpen && !picking
+    val discClearance = animateDpAsState(
+        targetValue = if (discsShown) LYRICS_DISC_CLEARANCE else 0.dp,
+        animationSpec = tween(if (discsShown) 220 else 160),
+        label = "lyricsDiscClearance",
+    )
+    val clock = rememberLyricClock(trackKey, playhead, isPlaying, active)
     val subReveal = rememberSubLyricsReveal(subLines, trackKey)
 
     val isSynced = remember(lines) { lines.any { it.timeMs > 0L } }
@@ -1689,9 +1772,10 @@ internal fun LyricsPanel(
 
     val reduceDynamicBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val lyricsBlur by PlayerSettings.lyricsBlur.collectAsStateWithLifecycle()
+    val textGlow by PlayerSettings.textGlow.collectAsStateWithLifecycle()
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
 
-    val glowing = !reduceAnimation && !reduceDynamicBlur && lyricsBlur &&
+    val glowing = textGlow && !reduceAnimation && !reduceDynamicBlur && lyricsBlur &&
         renderEffectBlurSupported
 
     LaunchedEffect(listState) {
@@ -1813,13 +1897,18 @@ internal fun LyricsPanel(
         // "None" is a finding, and it is only worth reporting once the lookup
         // has actually come back with it.
         if (looking) {
-            LyricsSkeleton(empty)
+            LyricsSkeleton(empty, animated = active)
         } else {
             Box(empty, contentAlignment = Alignment.Center) {
                 Text(
                     text = stringResource(Res.string.no_lyrics_for_track),
                     style = MaterialTheme.typography.titleMedium,
-                    color = Color.White.copy(alpha = 0.6f),
+                    // The panel's ink, like every other word in it: a message
+                    // that says there are no lyrics is part of the panel, and it
+                    // sat over the artwork in white while the lines around it
+                    // had already taken the cover's colour.
+                    color = (LocalPlayerLyrics.current ?: LocalPlayerInk.current.value)
+                        .copy(alpha = 0.6f),
                 )
             }
         }
@@ -1837,7 +1926,7 @@ internal fun LyricsPanel(
             // below takes taps at the initial pass, so while a pick is open it
             // would swallow every choice before the row ever saw it.
             .revealLyricsControlsOnTap(!controlsOpen && !picking, onBottomHalfTap)
-            .fadingEdges(),
+            .fadingEdges(bottomClear = { discClearance.value }),
         // Each row carries GLOW_ROOM of its own inset for the halo, so the
         // list hands that much back — otherwise the lines would sit a glow's
         // width further apart and further in than they used to.
@@ -1852,6 +1941,11 @@ internal fun LyricsPanel(
         itemsIndexed(lines) { index, line ->
             if (!isSynced && isGeniusSectionHeader(line.text)) {
                 val sectionTitle = line.text.removePrefix("[").removeSuffix("]").trim()
+                // The panel's ink, like the words around it: a section heading
+                // is a label in the panel, and it was drawn in white over the
+                // artwork while the lines it introduces had taken the cover's
+                // colour.
+                val headerInk = LocalPlayerLyrics.current ?: LocalPlayerInk.current.value
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1861,7 +1955,7 @@ internal fun LyricsPanel(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color.White.copy(alpha = 0.14f))
+                            .background(headerInk.copy(alpha = 0.14f))
                             .padding(horizontal = 11.dp, vertical = 4.dp),
                     ) {
                         Text(
@@ -1871,7 +1965,7 @@ internal fun LyricsPanel(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.5.sp,
                             ),
-                            color = Color.White.copy(alpha = 0.9f),
+                            color = headerInk.copy(alpha = 0.9f),
                         )
                     }
                 }
@@ -1917,37 +2011,40 @@ internal fun LyricsPanel(
                 label = "lyricAlpha",
             )
             if (line.isGap) {
-                // A break counts itself out rather than being marked: three
-                // dots lighting in turn across the interlude, so a long one
-                // reads as time running down instead of a symbol parked on
-                // screen waiting for the singing to come back.
+                // A break breathes rather than being marked: the three dots
+                // swell and settle on an eight second cycle, light in turn
+                // across the silence, and pop out of the way as the singing
+                // comes back — see [LyricGapMotion].
                 val until = lines.getOrNull(index + 1)?.timeMs ?: line.endMs
-                // How far through the break the song is, held at 0 before it and
-                // 1 after: the dots read the clock only while it is running, so
-                // a break that is not playing never redraws — see SweptLyricLine.
-                val gapFill = remember(line, until, clock) {
+                val span = (until - line.timeMs).coerceAtLeast(1L)
+                // The row opens as the singing stops and reclaims its space
+                // from the moment the dots have gone, so the list carries no
+                // dead air through the verses either side of it — which is also
+                // what stops the panel scrolling past a hole to reach the next
+                // line that is actually sung.
+                val open = remember(line, until, clock, isActive) {
                     derivedStateOf(structuralEqualityPolicy()) {
-                        val now = clock.longValue
-                        when {
-                            now <= line.timeMs -> 0f
-                            now >= until -> 1f
-                            else -> GAP_RUNNING
-                        }
+                        isActive && clock.longValue < until - LyricGapMotion.COLLAPSE_LEAD_MS
                     }
                 }
-                // The row itself opens and closes with the break, so the list
-                // carries no dead space through the verses either side of it —
-                // which is also what stops the panel scrolling past a hole to
-                // reach the next line that is actually sung.
                 val swell by animateFloatAsState(
-                    targetValue = if (isActive) 1f else 0f,
+                    targetValue = if (open.value) 1f else 0f,
                     animationSpec = tween(
-                        durationMillis = if (isActive) 400 else 350,
+                        durationMillis = if (open.value) {
+                            LyricGapMotion.ENTRY_SCALE_MS.toInt()
+                        } else {
+                            LyricGapMotion.COLLAPSE_LEAD_MS.toInt()
+                        },
                         easing = LYRIC_EASING,
                     ),
                     label = "gapSwell",
                 )
                 val instrumental = stringResource(Res.string.instrumental)
+                // The break's dots are the panel's ink as well: they sit over
+                // the artwork beside the words, and three white dots in a row
+                // that has taken the cover's colour were the same inconsistency
+                // the words had.
+                val gapInk = LocalPlayerLyrics.current ?: LocalPlayerInk.current.value
                 Box(
                     contentAlignment = Alignment.CenterStart,
                     modifier = Modifier
@@ -1966,32 +2063,36 @@ internal fun LyricsPanel(
                         // rhythm of the list doesn't break at a break.
                         .padding(GLOW_ROOM)
                         .size(
-                            width = GAP_DOT_SIZE * 3 + GAP_DOT_GAP * 2,
+                            width = GAP_DOT_SIZE * LyricGapMotion.DOTS +
+                                GAP_DOT_GAP * (LyricGapMotion.DOTS - 1),
                             height = GAP_DOT_SIZE,
                         )
                         .graphicsLayer {
-                            val grow = GAP_REST_SCALE + (1f - GAP_REST_SCALE) * swell
+                            // Read the playhead here rather than in composition:
+                            // the breath moves every frame, and this way a break
+                            // costs a redraw of three circles, not a
+                            // recomposition. A seek lands mid-break with it.
+                            val through = (clock.longValue - line.timeMs).coerceAtLeast(0L)
+                            val grow = LyricGapMotion.scale(through, span, reduceAnimation)
                             scaleX = grow
                             scaleY = grow
-                            transformOrigin = TransformOrigin(0f, 0.5f)
-                            alpha = lineAlpha * swell
+                            // About its own middle, which is where the cluster
+                            // sits between the lines either side of it.
+                            transformOrigin = TransformOrigin(0.5f, 0.5f)
+                            alpha = lineAlpha * swell *
+                                LyricGapMotion.opacity(through, span, reduceAnimation)
                         }
                         .drawBehind {
-                            // Read here rather than in composition: the fill
-                            // moves every frame, and this way a break costs a
-                            // redraw of three circles, not a recomposition.
-                            val span = (until - line.timeMs).coerceAtLeast(1L)
-                            val through = gapFill.value.takeUnless { it == GAP_RUNNING }
-                                ?: ((clock.longValue - line.timeMs).toFloat() / span).coerceIn(0f, 1f)
+                            val through = (clock.longValue - line.timeMs).coerceAtLeast(0L)
                             val radius = GAP_DOT_SIZE.toPx() / 2f
                             val stride = (GAP_DOT_SIZE + GAP_DOT_GAP).toPx()
-                            repeat(GAP_DOTS) { dot ->
-                                // Each dot owns its share of the break and
-                                // fills across it, so they light left to right.
-                                val lit = (through * GAP_DOTS - dot).coerceIn(0f, 1f)
+                            repeat(LyricGapMotion.DOTS) { dot ->
+                                // Each dot takes a third of the break before the
+                                // handover and starts that much later than the
+                                // one before it, so they light left to right.
                                 drawCircle(
-                                    color = Color.White.copy(
-                                        alpha = GAP_DOT_REST + (1f - GAP_DOT_REST) * lit,
+                                    color = gapInk.copy(
+                                        alpha = LyricGapMotion.dotOpacity(dot, through, span),
                                     ),
                                     radius = radius,
                                     center = Offset(radius + dot * stride, size.height / 2f),
@@ -2002,7 +2103,13 @@ internal fun LyricsPanel(
                 )
                 }
             } else {
-                val alignEnd = duet && line.alignment == LyricAlignment.End
+                // A duet's answering voice is laid out on the right because it
+                // is a second voice, not because of its script. Everything else
+                // follows its own writing direction: Arabic, Urdu, Persian and
+                // the other RTL lyrics start at the right margin even when the
+                // source supplies no duet alignment at all.
+                val rtl = remember(line.text) { isRtlText(line.text) }
+                val alignEnd = if (duet) line.alignment == LyricAlignment.End else rtl
                 val style = if (isSynced) {
                     MaterialTheme.typography.headlineLarge.copy(
                         fontSize = 34.sp,
@@ -2344,6 +2451,16 @@ private fun PanelVoice(
     rise: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    // The panel's own ink: the lyric colour the listener pinned, or the
+    // artwork's.
+    //
+    // The same one the plain path at the bottom of this function uses, and the
+    // reason it is named here rather than left to the sweep's default is that
+    // the two used to disagree: a line with word timings was drawn in white
+    // while a line without them followed the cover, so the panel changed
+    // colour with the provider rather than with the artwork. One source, one
+    // colour.
+    val ink = LocalPlayerLyrics.current ?: LocalPlayerInk.current.value
     if (line.isWordSynced && !browsing) {
         // Every word-synced line goes through the sweep, not just the playing
         // one — a line that has already been sung is fully revealed and one
@@ -2363,6 +2480,7 @@ private fun PanelVoice(
             clock = clock,
             style = style,
             dimAlpha = tail,
+            ink = ink,
             modifier = modifier,
             glowAlpha = glowAlpha,
             glowRoom = room,
@@ -2373,9 +2491,10 @@ private fun PanelVoice(
         )
     } else if (line.isWordSynced) {
         // Browsing: keep the sweep so sung lines stay fully lit and unsung
-        // ones stay dim, but skip the bloom — it is a playback flourish, not
-        // a browsing aid.  Non-active lines get the same dim tail as when we
-        // are not browsing; the active line stays at full brightness.
+        // ones stay dim. The active line keeps its glow and feather while
+        // browsing or picking lines to share; only the unfocused-row blur is
+        // removed there. Non-active lines get the same dim tail as when not
+        // browsing.
         val tail by animateFloatAsState(
             targetValue = if (sung) 1f else UNSUNG_ALPHA,
             label = "lyricTail",
@@ -2385,9 +2504,11 @@ private fun PanelVoice(
             clock = clock,
             style = style,
             dimAlpha = tail,
+            ink = ink,
             modifier = modifier,
-            glowAlpha = 0f,
+            glowAlpha = glowAlpha,
             glowRoom = room,
+            feather = isActive,
             rise = rise,
             alignEnd = alignEnd,
             translationProgress = translationProgress,
@@ -2409,8 +2530,10 @@ private fun PanelVoice(
         var layout by remember(line.text) { mutableStateOf<TextLayoutResult?>(null) }
         Text(
             text = line.text,
-            style = style,
-            color = Color.White.copy(alpha = lit),
+            style = style.forText(line.text),
+            // The enlarged line follows the album-derived ink (or the pinned
+            // lyric colour), not a fixed white — see LocalPlayerLyrics.
+            color = (LocalPlayerLyrics.current ?: LocalPlayerInk.current.value).copy(alpha = lit),
             onTextLayout = { layout = it },
             modifier = modifier.lyricParticles(layout, translationProgress, room).padding(room),
         )
@@ -2549,9 +2672,13 @@ private fun CurrentLyricLine(
     modifier: Modifier = Modifier,
 ) {
     val isSynced = remember(lines) { lines.any { it.timeMs > 0L } }
-    val ink = LocalPlayerInk.current
+    // A pinned lyric colour wins; otherwise the strip follows the player ink,
+    // which is always a light tint of the sleeve's accent — see
+    // [computeNowPlayingPalette].
+    val ink = LocalPlayerLyrics.current ?: LocalPlayerInk.current.value
+    val alphas = LocalPlayerAlphas.current
     val lineStyle = MaterialTheme.typography.titleMedium.copy(
-        shadow = Shadow(LocalPlayerInkGlow.current, blurRadius = 9f),
+        shadow = Shadow(LocalPlayerInkGlow.current.value, blurRadius = 9f),
     )
     if (!isSynced) {
         Row(
@@ -2618,11 +2745,25 @@ private fun CurrentLyricLine(
     }
 
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    // The same bloom and feathered sweep the full panel gives the line being
+    // sung, under the same switches, on the strip's one line.
+    val reduceDynamicBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val lyricsBlur by PlayerSettings.lyricsBlur.collectAsStateWithLifecycle()
+    val textGlow by PlayerSettings.textGlow.collectAsStateWithLifecycle()
+    val glowing = textGlow && !reduceAnimation && !reduceDynamicBlur && lyricsBlur &&
+        renderEffectBlurSupported
+    val glow by animateFloatAsState(
+        targetValue = if (glowing) GLOW_ALPHA else 0f,
+        animationSpec = tween(durationMillis = 420),
+        label = "stripLyricGlow",
+    )
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            // The rounded clip is for the press ripple; while the glow shows
+            // it would cut the halo off at the row's edge.
+            .then(if (glow > 0.01f) Modifier else Modifier.clip(RoundedCornerShape(8.dp)))
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp),
     ) {
@@ -2656,10 +2797,18 @@ private fun CurrentLyricLine(
             },
             label = "currentLyricTransition",
             modifier = Modifier.weight(1f, fill = false),
-        ) { (_, lineItem, lineText) ->
+        ) { (itemIndex, lineItem, lineText) ->
             val itemInstrumental = lineItem == null || lineItem.isGap
             val swept = lineItem?.takeIf { !itemInstrumental && it.isWordSynced }
             if (swept != null) {
+                // Only the line being sung carries the glow and the feather's
+                // offscreen layer; the one sliding out keeps the plain fade.
+                // The whole target, not the index alone: a source that swaps
+                // in a new version of the same line keeps its index, and the
+                // outgoing copy would glow alongside the incoming one. By
+                // reference — the target holds [current] itself — so the
+                // check costs nothing per frame.
+                val sung = itemIndex == index && lineItem === current && lineText == text
                 SweptLyricLine(
                     line = swept,
                     clock = clock,
@@ -2668,13 +2817,20 @@ private fun CurrentLyricLine(
                     ink = ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    glowAlpha = if (sung) glow else 0f,
+                    glowLayerOutset = GLOW_ROOM,
+                    feather = sung,
                     rise = false,
                 )
             } else {
                 Text(
                     text = lineText,
-                    style = lineStyle,
-                    color = if (itemInstrumental) ink.copy(alpha = 0.5f) else ink,
+                    style = lineStyle.forText(lineText),
+                    color = if (itemInstrumental) {
+                        ink.copy(alpha = alphas.tertiary)
+                    } else {
+                        ink.copy(alpha = alphas.secondary)
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -2704,16 +2860,16 @@ private fun LyricsUnavailableLine(trackKey: Any, modifier: Modifier = Modifier) 
         visible = false
     }
     val alpha by animateFloatAsState(
-        targetValue = if (visible) 0.55f else 0f,
+        targetValue = if (visible) LocalPlayerAlphas.current.secondary else 0f,
         animationSpec = tween(durationMillis = LYRICS_UNAVAILABLE_FADE_MS),
         label = "lyricsUnavailableAlpha",
     )
     Text(
         text = stringResource(Res.string.lyrics_not_available),
         style = MaterialTheme.typography.titleMedium.copy(
-            shadow = Shadow(LocalPlayerInkGlow.current, blurRadius = 9f),
+            shadow = Shadow(LocalPlayerInkGlow.current.value, blurRadius = 9f),
         ),
-        color = LocalPlayerInk.current,
+        color = LocalPlayerLyrics.current ?: LocalPlayerInk.current.value,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
@@ -2728,9 +2884,10 @@ private fun LyricsLoadingLine(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = MaterialTheme.typography.titleMedium.copy(
-            shadow = Shadow(LocalPlayerInkGlow.current, blurRadius = 9f),
+            shadow = Shadow(LocalPlayerInkGlow.current.value, blurRadius = 9f),
         ),
-        color = LocalPlayerInk.current.copy(alpha = 0.55f),
+        color = (LocalPlayerLyrics.current ?: LocalPlayerInk.current.value)
+            .copy(alpha = LocalPlayerAlphas.current.secondary),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier.padding(vertical = 4.dp),
@@ -2960,7 +3117,20 @@ internal fun rememberLyricsTranslation(
         romanizationState is LyricsTranslationUiState.SameLanguage ->
             stringResource(Res.string.lyrics_already_romanized)
         lyricsSource != null -> stringResource(Res.string.lyrics_by, lyricsSource.label)
-        lyricsUnavailable -> stringResource(Res.string.no_lyrics_found)
+        // "No lyrics found" is a statement about the track, and it is true
+        // here — but when the installed extension is waiting for a setting,
+        // it is also a statement about the setup, and that is the part the
+        // listener can do something about. Apple's package answers nothing
+        // at all until it has a MusicKit token, so every song said "no lyrics
+        // found" and nobody was told why.
+        lyricsUnavailable -> {
+            val setup = LyricsSource.EXTENSION.setupRequirement
+            if (setup != null) {
+                stringResource(Res.string.lyrics_provider_needs_setting, setup.settingLabel)
+            } else {
+                stringResource(Res.string.no_lyrics_found)
+            }
+        }
         lyrics.isNullOrEmpty() -> loadingText
         else -> stringResource(Res.string.lyrics_saved_with_download)
     }
