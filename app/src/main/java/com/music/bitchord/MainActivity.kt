@@ -156,6 +156,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.abs
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.music.bitchord.auth.DiscordLoginScreen
@@ -205,6 +209,8 @@ import com.music.bitchord.ui.components.cancelArtworkFlight
 import com.music.bitchord.data.settings.LibrarySort
 import com.music.bitchord.data.settings.ThemeMode
 import com.music.bitchord.ui.theme.drawSkinSky
+import com.music.bitchord.ui.theme.palette
+import com.music.bitchord.ui.theme.rememberSkinClock
 import com.music.bitchord.ui.theme.isLight
 import com.music.bitchord.ui.components.LaunchScreenOverlay
 import com.music.bitchord.ui.components.AccountMenu
@@ -562,10 +568,11 @@ class MainActivity : AppCompatActivity() {
                 // the floor the pages have always been drawn against, so it is
                 // laid down here too and the recording is opaque like the screen.
                 val windowBackground = MaterialTheme.colorScheme.background
-                val paintBackdrop: ContentDrawScope.() -> Unit = remember(windowBackground, skin) {
+                val skinClock = rememberSkinClock(skin)
+                val paintBackdrop: ContentDrawScope.() -> Unit = remember(windowBackground, skin, skinClock) {
                     {
                         drawRect(windowBackground)
-                        drawSkinSky(skin)
+                        drawSkinSky(skin, skinClock.value)
                         drawContent()
                     }
                 }
@@ -696,16 +703,23 @@ class MainActivity : AppCompatActivity() {
      */
     private fun applyPerformanceMode(enabled: Boolean, refreshRate: Int, composeView: View) {
         val supportedRefreshRate = composeView.display.resolvePerformanceRefreshRate(refreshRate)
+        val display = composeView.display
+        val current = display?.mode
+        // The mode at the current resolution closest to the picked rate: some
+        // phones only leave 60 Hz when a display mode is asked for by id.
+        val mode = display?.supportedModes
+            ?.filter {
+                current == null ||
+                    (it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight)
+            }
+            ?.minByOrNull { abs(it.refreshRate - supportedRefreshRate) }
         window.attributes = window.attributes.apply {
-            preferredRefreshRate = if (enabled) supportedRefreshRate.toFloat() else 0f
+            preferredRefreshRate = supportedRefreshRate.toFloat()
+            if (mode != null) preferredDisplayModeId = mode.modeId
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             window.setFrameRatePowerSavingsBalanced(!enabled)
-            composeView.requestedFrameRate = if (enabled) {
-                supportedRefreshRate.toFloat()
-            } else {
-                View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
-            }
+            composeView.requestedFrameRate = supportedRefreshRate.toFloat()
         }
     }
 
@@ -747,11 +761,23 @@ private fun IsolatedScope(content: @Composable () -> Unit) = content()
 
 @Composable
 private fun AppRootBox(content: @Composable BoxScope.() -> Unit) {
+    val skin by AppSettings.appSkin.collectAsStateWithLifecycle()
+    val skinClock = rememberSkinClock(skin)
     Box(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
+        // The skin's sky on its own layer, so an animated sky redraws itself
+        // each frame without re-recording the pages above it.
+        if (skin.palette() != null) {
+            Spacer(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer()
+                    .drawBehind { drawSkinSky(skin, skinClock.value) },
+            )
+        }
         content()
     }
 }
@@ -4603,6 +4629,9 @@ internal fun BitChordApp(
                 // not cancelled here. Cancelling on every page key killed each
                 // flight in the frame it started, which is why nothing flew.
                 LaunchedEffect(nav.selectedTab) { cancelArtworkFlight() }
+                // Swiping a tab's page sideways moves to the neighbouring tab;
+                // filled in once the shared tab handler below exists.
+                val tabSwipe = remember { arrayOfNulls<(Int) -> Unit>(1) }
                 AnimatedContent(
                     targetState = pageKey,
                     // Tabs swap outright; everything else crossfades.
@@ -4671,6 +4700,32 @@ internal fun BitChordApp(
                         }
                     },
                     modifier = Modifier
+                        .then(
+                            if (pageKey.startsWith(TAB_KEY) && nav.selectedTab != TAB_SEARCH) {
+                                Modifier.pointerInput(visibleTabDefs) {
+                                    var dragged = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragged = 0f },
+                                        onDragEnd = {
+                                            if (abs(dragged) > TAB_SWIPE_DISTANCE.toPx()) {
+                                                val swipeable = visibleTabDefs.indices
+                                                    .filter { visibleTabDefs[it].first != TAB_SEARCH }
+                                                val at = swipeable.indexOfFirst {
+                                                    visibleTabDefs[it].first == nav.selectedTab
+                                                }
+                                                val next = if (dragged < 0) at + 1 else at - 1
+                                                if (at >= 0) swipeable.getOrNull(next)?.let { tabSwipe[0]?.invoke(it) }
+                                            }
+                                        },
+                                    ) { change, dx ->
+                                        change.consume()
+                                        dragged += dx
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
                         .hazeSource(hazeState)
                         // The page stops above the keyboard rather than under
                         // it. The search field is the one thing in the app that
@@ -5193,6 +5248,7 @@ internal fun BitChordApp(
                         nav.selectedTab = tab
                     }
                 }
+                tabSwipe[0] = onTabSelected
 
                 if (glassActive) Box(
                     modifier = Modifier
@@ -9025,6 +9081,9 @@ private fun AppGlassNav(
 
 /** How long a tab swap takes: long enough to read as a move, short enough not to wait. */
 private const val TAB_SWAP_MS = 240
+
+/** How far a page must be dragged sideways to switch to the next tab. */
+private val TAB_SWIPE_DISTANCE = 72.dp
 
 /** The fade that rides with a tab swap. */
 private const val TAB_SWAP_FADE_MS = 180

@@ -52,7 +52,7 @@ internal fun PerformanceSettings(
                 },
             )
         }
-        if (highPerformanceMode) {
+        run {
             val refreshRateTitle = stringResource(R.string.refresh_rate)
             row(refreshRateTitle, "hz", "frame rate") {
                 SettingsRow(

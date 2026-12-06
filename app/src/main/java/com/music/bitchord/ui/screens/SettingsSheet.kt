@@ -92,6 +92,7 @@ import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.SearchField
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.onboarding.AurisPass
+import com.music.bitchord.ui.onboarding.GalaxyWrapped
 import com.music.bitchord.ui.onboarding.OnboardingState
 import com.music.bitchord.ui.performance.resolvePerformanceRefreshRate
 import com.music.bitchord.ui.performance.supportedPerformanceRefreshRates
@@ -404,7 +405,7 @@ fun SettingsScreen(
         }
         if (searchQuery.isBlank() && openCategory == null) {
             Text(
-                text = "MusicBox v1 · Built by Hussain Balsaniya",
+                text = "MusicBox v2 · Built by Hussain Balsaniya",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -547,6 +548,7 @@ private fun AurisPassHeader(account: Account?) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        GalaxyWrapped()
     }
 }
 

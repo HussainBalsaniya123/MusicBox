@@ -190,6 +190,8 @@ enum class AppSkin(val label: String, val tagline: String) {
     SUNRISE("Sunrise", "light peach to rose"),
     OCEAN("Ocean", "light sky to mint"),
     LAVENDER("Lavender", "light lilac to blush"),
+    AURORA("Aurora", "shifting colours on dark"),
+    AURORA_LIGHT("Aurora Light", "shifting colours on light"),
 }
 
 /**

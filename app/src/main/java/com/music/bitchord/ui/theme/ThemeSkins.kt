@@ -8,7 +8,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import com.music.bitchord.data.settings.AppSkin
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.lerp
+import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.sin
+import kotlin.random.Random
 
 /** The colours one [AppSkin] paints with; [sky] is drawn behind every page. */
 internal class SkinPalette(
@@ -23,6 +34,8 @@ internal class SkinPalette(
     val light: Boolean = false,
     /** How far down the window the sky reaches; 1 makes the whole page a gradient. */
     val skyFraction: Float = 0.55f,
+    /** Whether the sky is a live field of drifting, colour-shifting blobs. */
+    val animated: Boolean = false,
 )
 
 private val Sonara = SkinPalette(
@@ -143,6 +156,33 @@ private val Lavender = SkinPalette(
     skyFraction = 1f,
 )
 
+private val Aurora = SkinPalette(
+    background = Color(0xFF07070D),
+    surface = Color(0xFF111119),
+    surfaceVariant = Color(0xFF1C1C27),
+    outline = Color(0xFF2C2C3B),
+    accent = Color(0xFF9DE3FF),
+    onSurfaceVariant = Color(0xFFAAAABF),
+    sky = listOf(Color(0xFF6A3DFF), Color(0xFFFF4FA3), Color(0xFF07070D)),
+    glow = Color(0xFF7AF0FF),
+    skyFraction = 1f,
+    animated = true,
+)
+
+private val AuroraLight = SkinPalette(
+    background = Color(0xFFFBFAFF),
+    surface = Color(0xFFF3F1FA),
+    surfaceVariant = Color(0xFFE8E5F3),
+    outline = Color(0xFFD4D0E4),
+    accent = Color(0xFF5B3FD9),
+    onSurfaceVariant = Color(0xFF5F5A73),
+    sky = listOf(Color(0xFFB9A6FF), Color(0xFFFFB3D4), Color(0xFFFBFAFF)),
+    glow = Color(0xFF7AD7FF),
+    light = true,
+    skyFraction = 1f,
+    animated = true,
+)
+
 internal fun AppSkin.palette(): SkinPalette? = when (this) {
     AppSkin.DARK -> null
     AppSkin.SONARA -> Sonara
@@ -155,6 +195,30 @@ internal fun AppSkin.palette(): SkinPalette? = when (this) {
     AppSkin.SUNRISE -> Sunrise
     AppSkin.OCEAN -> Ocean
     AppSkin.LAVENDER -> Lavender
+    AppSkin.AURORA -> Aurora
+    AppSkin.AURORA_LIGHT -> AuroraLight
+}
+
+/** Whether the skin's sky moves, and so needs [rememberSkinClock] ticking. */
+fun AppSkin.isAnimated(): Boolean = palette()?.animated == true
+
+/**
+ * Seconds since the skin was picked, advanced every frame for an animated skin
+ * and frozen at zero otherwise. Read it only in a draw lambda so a tick redraws
+ * the sky and recomposes nothing.
+ */
+@Composable
+fun rememberSkinClock(skin: AppSkin): State<Float> {
+    val clock = remember { mutableFloatStateOf(0f) }
+    if (skin.isAnimated()) {
+        LaunchedEffect(skin) {
+            val start = withFrameNanos { it }
+            while (true) {
+                withFrameNanos { clock.floatValue = (it - start) / 1_000_000_000f }
+            }
+        }
+    }
+    return clock
 }
 
 /** Whether the skin paints dark content on a light page; null for the plain theme. */
@@ -199,8 +263,12 @@ internal fun SkinPalette.colorScheme(): ColorScheme = if (light) {
  * Paints the skin's sky into the top of the window: a vertical wash in the
  * skin's colours with one soft light source, plus the skin's signature shape.
  */
-fun DrawScope.drawSkinSky(skin: AppSkin) {
+fun DrawScope.drawSkinSky(skin: AppSkin, time: Float = 0f) {
     val p = skin.palette() ?: return
+    if (p.animated) {
+        drawAuroraField(p, time)
+        return
+    }
     val w = size.width
     val h = size.height
     val skyHeight = max(h * p.skyFraction, 1f)
@@ -280,5 +348,62 @@ fun DrawScope.drawSkinSky(skin: AppSkin) {
                 center = Offset(w * 0.8f, 0f),
             )
         }
+    }
+}
+
+/** How long one random arrangement of the aurora holds before blending into the next. */
+private const val AURORA_PHASE_SECONDS = 7f
+private const val AURORA_BLOBS = 5
+
+private class AuroraBlob(val color: Color, val x: Float, val y: Float, val radius: Float)
+
+/** One random arrangement: colours and places chosen afresh for each [phase]. */
+private fun auroraPhase(phase: Int, light: Boolean): List<AuroraBlob> {
+    val random = Random(phase * 7919 + if (light) 1 else 0)
+    val baseHue = random.nextFloat() * 360f
+    return List(AURORA_BLOBS) { index ->
+        val hue = (baseHue + index * (360f / AURORA_BLOBS) + random.nextFloat() * 50f) % 360f
+        AuroraBlob(
+            color = if (light) {
+                Color.hsv(hue, 0.42f + random.nextFloat() * 0.2f, 1f, alpha = 0.55f)
+            } else {
+                Color.hsv(hue, 0.75f + random.nextFloat() * 0.2f, 0.7f + random.nextFloat() * 0.25f, alpha = 0.6f)
+            },
+            x = random.nextFloat(),
+            y = random.nextFloat(),
+            radius = 0.45f + random.nextFloat() * 0.4f,
+        )
+    }
+}
+
+/**
+ * The Aurora skins' sky: soft blobs of colour scattered anywhere on the page,
+ * each drifting on its own slow orbit, every few seconds blending into a new
+ * random set of colours and places.
+ */
+private fun DrawScope.drawAuroraField(p: SkinPalette, time: Float) {
+    val w = size.width
+    val h = size.height
+    val span = max(w, h)
+    val phaseTime = time / AURORA_PHASE_SECONDS
+    val phase = floor(phaseTime).toInt()
+    val raw = phaseTime - phase
+    val t = raw * raw * (3f - 2f * raw)
+    val from = auroraPhase(phase, p.light)
+    val to = auroraPhase(phase + 1, p.light)
+    for (i in 0 until AURORA_BLOBS) {
+        val a = from[i]
+        val b = to[i]
+        val wobble = time * (0.21f + i * 0.07f)
+        val cx = (a.x + (b.x - a.x) * t) * w + sin(wobble) * w * 0.08f
+        val cy = (a.y + (b.y - a.y) * t) * h + cos(wobble * 1.3f) * h * 0.06f
+        val radius = (a.radius + (b.radius - a.radius) * t) * span * 0.6f
+        val color = lerp(a.color, b.color, t)
+        val center = Offset(cx, cy)
+        drawCircle(
+            brush = Brush.radialGradient(listOf(color, color.copy(alpha = 0f)), center = center, radius = radius),
+            radius = radius,
+            center = center,
+        )
     }
 }
