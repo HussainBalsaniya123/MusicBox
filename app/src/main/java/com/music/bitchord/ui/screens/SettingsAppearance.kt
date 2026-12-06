@@ -1,6 +1,26 @@
 package com.music.bitchord.ui.screens
 
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import com.music.bitchord.ui.theme.previewColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOff
@@ -9,6 +29,7 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MotionPhotosOff
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
@@ -22,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.AppSkin
 import com.music.bitchord.data.settings.AppUi
 import com.music.bitchord.data.settings.ThemeMode
 import com.music.bitchord.ui.components.isGlassSupported
@@ -45,6 +67,7 @@ internal fun AppearanceSettings(
     val modernRadioIcon by AppSettings.modernRadioIcon.collectAsStateWithLifecycle()
     val liquidGlassSupported = isGlassSupported()
     val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
+    val skin by AppSettings.appSkin.collectAsStateWithLifecycle()
     val appUi by AppSettings.appUi.collectAsStateWithLifecycle()
     val appFont by AppSettings.appFont.collectAsStateWithLifecycle()
     val scriptFonts by AppSettings.scriptFonts.collectAsStateWithLifecycle()
@@ -56,6 +79,19 @@ internal fun AppearanceSettings(
                 options = ThemeMode.entries.map { it.localizedLabel() },
                 selectedIndex = ThemeMode.entries.indexOf(theme),
                 onSelect = { AppSettings.setThemeMode(ThemeMode.entries[it]) },
+                modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
+            )
+        }
+        val themeStyleTitle = stringResource(R.string.theme_style)
+        row(themeStyleTitle, "skin", "look", *AppSkin.entries.map { it.label }.toTypedArray()) {
+            SettingsRow(
+                icon = Icons.Rounded.Palette,
+                title = themeStyleTitle,
+                subtitle = "${skin.label} — ${skin.tagline}",
+            )
+            ThemeStylePicker(
+                selected = skin,
+                onSelect = AppSettings::setAppSkin,
                 modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
             )
         }
@@ -264,3 +300,54 @@ private fun ThemeMode.localizedLabel(): String = stringResource(
         ThemeMode.DARK -> R.string.dark
     },
 )
+
+@Composable
+private fun ThemeStylePicker(
+    selected: AppSkin,
+    onSelect: (AppSkin) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        AppSkin.entries.forEach { skin ->
+            val isSelected = skin == selected
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onSelect(skin) }
+                    .padding(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 64.dp, height = 84.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Brush.verticalGradient(skin.previewColors()))
+                        .border(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onBackground
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                        ),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = skin.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onBackground
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+    }
+}

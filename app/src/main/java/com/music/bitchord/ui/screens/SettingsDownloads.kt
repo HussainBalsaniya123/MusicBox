@@ -85,7 +85,7 @@ internal fun DownloadsSettings(
                 title = exportDownloadsTitle,
                 checked = exportDownloads,
                 onCheckedChange = AppSettings::setExportDownloads,
-                subtitle = "Music/Auris".takeIf { exportDownloads },
+                subtitle = "Music/MusicBox".takeIf { exportDownloads },
             )
         }
         // The one playlist that gets a row here: it is the one every listener

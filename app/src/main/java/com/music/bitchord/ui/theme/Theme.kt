@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.music.bitchord.R
+import com.music.bitchord.data.settings.AppSkin
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.ui.components.LocalScriptFontFamilies
 import com.music.bitchord.ui.components.ScriptFontFamilies
@@ -110,6 +111,7 @@ private fun Typography.withFamily(family: FontFamily) = Typography(
 @Composable
 fun BitChordTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    skin: AppSkin = AppSkin.DARK,
     content: @Composable () -> Unit,
 ) {
     val fontChoice by AppSettings.appFont.collectAsStateWithLifecycle()
@@ -127,7 +129,8 @@ fun BitChordTheme(
     }
     CompositionLocalProvider(LocalScriptFontFamilies provides scriptFamilies) {
         MaterialTheme(
-            colorScheme = if (darkTheme) DarkColors else LightColors,
+            colorScheme = skin.palette()?.colorScheme()
+                ?: if (darkTheme) DarkColors else LightColors,
             typography = BitChordTypography.withFamily(family),
             content = content,
         )

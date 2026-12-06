@@ -116,7 +116,6 @@ class SettingsCatalogTest {
         val required = listOf(
             "pass.card",
             "account.integrations", "account.listen_together",
-            "account.community_discord", "account.community_reddit",
             "audio.source", "audio.offline_mode", "audio.wifi", "audio.mobile_data", "audio.youtube_premium",
             "audio.output_precision", "audio.bit_perfect", "audio.prefer_usb_dac",
             "audio.loudness_normalization", "audio.loudness_off_on_speaker",
@@ -138,7 +137,7 @@ class SettingsCatalogTest {
             "home_library.show_flow_on_home", "home_library.shelf_order", "home_library.show_replay",
             "home_library.sort", "home_library.blocked_artists", "home_library.block_ai_music",
             "podcasts.enabled",
-            "appearance.theme", "appearance.app_ui", "appearance.fonts", "appearance.script_fonts",
+            "appearance.theme", "appearance.theme_style", "appearance.app_ui", "appearance.fonts", "appearance.script_fonts",
             "appearance.liquid_glass", "appearance.liquid_glass_intensity", "appearance.folding_nav_bar",
             "appearance.reduce_animation", "appearance.reduce_dynamic_blur",
             "appearance.liquid_glass_haptics", "appearance.hide_status_bar",
@@ -147,7 +146,7 @@ class SettingsCatalogTest {
             "storage.clear_image_cache", "storage.local_music_folder", "storage.use_all_audio_folders",
             "storage.filter_non_music_audio",
             "data.replay", "data.export", "data.import",
-            "language.app_language", "advanced.nerd_stats", "advanced.replay_onboarding", "support.donate",
+            "language.app_language", "advanced.nerd_stats", "advanced.replay_onboarding",
         )
         val missing = required.filterNot { SettingsCatalog.contains(it) }
         assertEquals("these settings are not in the catalogue: $missing", emptyList<String>(), missing)

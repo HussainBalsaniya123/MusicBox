@@ -174,7 +174,7 @@ fun JamesDspSheet(onDismiss: () -> Unit) {
                         status = status,
                         onStatus = { status = it },
                         onImport = { presetImportPicker.launch(arrayOf("application/x-tar", "application/octet-stream", "*/*")) },
-                        onExport = { presetExportPicker.launch("Auris preset.tar") },
+                        onExport = { presetExportPicker.launch("MusicBox preset.tar") },
                         onShare = { file ->
                             scope.launch {
                                 status = withContext(Dispatchers.IO) {
@@ -210,7 +210,7 @@ private fun RootPage(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "Native audio engine by James Fung, running inside Auris",
+                text = "Native audio engine by James Fung, running inside MusicBox",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -228,7 +228,7 @@ private fun RootPage(
     Spacer(Modifier.height(8.dp))
     Text(
         text = if (available) {
-            "Runs on Auris's own playback stream. No root, no session capture, and no effect on other apps."
+            "Runs on MusicBox's own playback stream. No root, no session capture, and no effect on other apps."
         } else {
             "JamesDSP is not available in this build."
         },

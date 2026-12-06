@@ -179,7 +179,7 @@ class DiscordRPC(
         const val PROJECT_URL = "https://auris.shehriyar.ink"
 
         const val DEFAULT_BUTTON_1 = "Listen on YouTube Music"
-        const val DEFAULT_BUTTON_2 = "Visit Auris"
+        const val DEFAULT_BUTTON_2 = "Visit MusicBox"
 
         /** Discord draws the sleeve at roughly 96dp; 480px covers it on any density. */
         private const val ART_PX = 480
@@ -201,7 +201,7 @@ class DiscordRPC(
          * the fallback is the one thing that must never be missing.
          */
         private const val FALLBACK_ART_URL =
-            "https://raw.githubusercontent.com/OreoMuncher45/Auris/presence-icon-v1/app/src/main/res/drawable-nodpi/ic_launcher_monochrome.png"
+            "https://raw.githubusercontent.com/HussainBalsaniya123/MusicBox/main/app/src/main/res/drawable-nodpi/ic_launcher_monochrome.png"
 
         fun watchUrl(song: Song): String =
             "https://music.youtube.com/watch?v=${song.videoId}"

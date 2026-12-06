@@ -2451,14 +2451,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // A leftover APK only means "Install Now" for the session that
             // downloaded it — see AppUpdateChecker.clearCache.
             AppUpdateChecker.clearCache(getApplication())
-            // The first feed is the reason the app was opened; let it have the
-            // network to itself rather than racing a release lookup.
-            delay(3_000)
-            AppUpdateChecker.check(getApplication())
-            // After the update lookup, so the update popup is the one that
-            // lands first when both are due; the announcement waits for it.
-            delay(2_500)
-            AppAnnouncements.check(getApplication())
         }
     }
 

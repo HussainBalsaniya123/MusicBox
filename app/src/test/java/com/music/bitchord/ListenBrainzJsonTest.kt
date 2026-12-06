@@ -59,7 +59,7 @@ class ListenBrainzJsonTest {
     fun `the client named on a listen is this app`() {
         val additionalInfo = metadata().getValue("additional_info").jsonObject
 
-        assertEquals("Auris", additionalInfo.getValue("submission_client").jsonPrimitive.content)
+        assertEquals("MusicBox", additionalInfo.getValue("submission_client").jsonPrimitive.content)
     }
 
     @Test

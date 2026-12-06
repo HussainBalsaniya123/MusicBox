@@ -87,7 +87,7 @@ class AddonClient(rawBaseUrl: String) {
             }
             if (!manifest.isPlayable) {
                 val declared = manifest.resources.joinToString(", ")
-                throw AddonException("This addon declares $declared — Auris needs search")
+                throw AddonException("This addon declares $declared — MusicBox needs search")
             }
             manifest
         }.recoverCatching { failure ->
@@ -469,7 +469,7 @@ class AddonClient(rawBaseUrl: String) {
                     // sends people to re-paste a URL that was always correct.
                     response.code >= 500 -> throw AddonUnavailable("HTTP ${response.code}")
                     response.code != 429 -> throw AddonException("HTTP ${response.code}")
-                    attempt >= MAX_RETRIES -> throw AddonUnavailable("This addon is rate limiting Auris")
+                    attempt >= MAX_RETRIES -> throw AddonUnavailable("This addon is rate limiting MusicBox")
                     else -> retryAfterMs(response.header("Retry-After"), attempt)
                 }
             }

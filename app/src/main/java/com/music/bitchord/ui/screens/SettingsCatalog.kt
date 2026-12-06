@@ -40,7 +40,6 @@ enum class SettingsCategory(
     DATA("data", R.string.settings_category_data),
     LANGUAGE("language", R.string.settings_category_language),
     ADVANCED("advanced", R.string.settings_category_advanced),
-    SUPPORT("support", R.string.settings_category_support),
     ;
 
     companion object {
@@ -69,8 +68,6 @@ object SettingsCatalog {
         SettingsCategory.ACCOUNT to listOf(
             "account.integrations",
             "account.listen_together",
-            "account.community_discord",
-            "account.community_reddit",
         ),
         SettingsCategory.AUDIO to listOf(
             "audio.source",
@@ -144,6 +141,7 @@ object SettingsCatalog {
         ),
         SettingsCategory.APPEARANCE to listOf(
             "appearance.theme",
+            "appearance.theme_style",
             "appearance.app_ui",
             "appearance.fonts",
             "appearance.script_fonts",
@@ -179,9 +177,6 @@ object SettingsCatalog {
         SettingsCategory.ADVANCED to listOf(
             "advanced.nerd_stats",
             "advanced.replay_onboarding",
-        ),
-        SettingsCategory.SUPPORT to listOf(
-            "support.donate",
         ),
     )
 

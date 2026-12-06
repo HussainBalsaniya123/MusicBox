@@ -65,7 +65,7 @@ object ArtworkDownload {
                     put(MediaStore.Images.Media.MIME_TYPE, stored.contentType)
                     put(
                         MediaStore.Images.Media.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_PICTURES}/Auris",
+                        "${Environment.DIRECTORY_PICTURES}/MusicBox",
                     )
                 }
                 val uri = context.contentResolver
@@ -76,7 +76,7 @@ object ArtworkDownload {
             } else {
                 val dir = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                    "Auris",
+                    "MusicBox",
                 ).also { it.mkdirs() }
                 FileOutputStream(File(dir, name)).use { it.write(stored.data) }
             }
@@ -99,7 +99,7 @@ object ArtworkDownload {
 
     private fun fetch(url: String): Fetched {
         val request = Request.Builder().url(url)
-            .header("User-Agent", "Auris")
+            .header("User-Agent", "MusicBox")
             .build()
         Http.client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("HTTP ${response.code}")

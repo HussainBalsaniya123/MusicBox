@@ -174,13 +174,27 @@ enum class ThemeMode(val label: String) {
 }
 
 /**
+ * The look the app wears on top of [ThemeMode]. [DARK] is the original look and
+ * leaves [ThemeMode] in charge; every other style is a dark theme with its own
+ * colours and sky.
+ */
+enum class AppSkin(val label: String, val tagline: String) {
+    DARK("Dark", "the classic"),
+    SONARA("Sonara", "the original"),
+    VICE("Vice", "neon dusk"),
+    DOOM("Doom", "cold steel"),
+    WINTER("Winter", "a live aurora"),
+    SPACE("Space", "a ray-traced black hole"),
+}
+
+/**
  * Which interface shell the app wears. BitChord is the full modern UI;
  * Classipod is the iPod Classic re-creation (click wheel + LCD) running on
  * the same playback, library, Flow and sources underneath. Switchable both
  * ways, from either shell's settings.
  */
 enum class AppUi(val label: String) {
-    BITCHORD("Auris"), CLASSIPOD("Classipod")
+    BITCHORD("MusicBox"), CLASSIPOD("Classipod")
 }
 
 /**
@@ -669,6 +683,7 @@ object AppSettings {
 
     val playbackSpeed = MutableStateFlow(1.0f)
     val themeMode = MutableStateFlow(ThemeMode.DARK)
+    val appSkin = MutableStateFlow(AppSkin.DARK)
 
     /** Which shell the app wears — see [AppUi]. Defaults to the modern UI. */
     val appUi = MutableStateFlow(AppUi.BITCHORD)
@@ -1763,6 +1778,9 @@ object AppSettings {
         themeMode.value = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DARK")
         }.getOrDefault(ThemeMode.DARK)
+        appSkin.value = runCatching {
+            AppSkin.valueOf(prefs.getString(KEY_APP_SKIN, null) ?: "DARK")
+        }.getOrDefault(AppSkin.DARK)
         appUi.value = runCatching {
             AppUi.valueOf(prefs.getString(KEY_APP_UI, null) ?: "BITCHORD")
         }.getOrDefault(AppUi.BITCHORD)
@@ -2404,6 +2422,11 @@ object AppSettings {
     fun setThemeMode(value: ThemeMode) {
         themeMode.value = value
         prefs.edit().putString(KEY_THEME, value.name).apply()
+    }
+
+    fun setAppSkin(value: AppSkin) {
+        appSkin.value = value
+        prefs.edit().putString(KEY_APP_SKIN, value.name).apply()
     }
 
     fun setAppUi(value: AppUi) {
@@ -3383,6 +3406,7 @@ object AppSettings {
     private const val KEY_EQ_BANDS = "equalizer_bands"
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"
+    private const val KEY_APP_SKIN = "app_skin"
     private const val KEY_APP_UI = "app_ui"
     private const val KEY_CLASSIPOD_COLORWAY = "classipod_colorway"
     private const val KEY_CLASSIPOD_CLICKS = "classipod_clicks"

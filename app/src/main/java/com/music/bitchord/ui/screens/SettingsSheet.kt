@@ -29,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
@@ -81,14 +80,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -279,11 +273,11 @@ fun SettingsScreen(
         }
 
         // The pass is also a row of its own in the search, so that typing
-        // "pass" or "Auris" finds it without knowing which category it lives
+        // "pass" or "MusicBox" finds it without knowing which category it lives
         // under.
         if (openCategory == null && searchActive) {
             SearchableSettingsGroup(search, SettingsCategory.PASS) {
-                row("pass", "auris", "card", "listener", "identity") {
+                row("pass", "galaxy", "card", "listener", "identity") {
                     SettingsRow(
                         icon = Icons.Rounded.LocalOffer,
                         title = stringResource(R.string.auris_pass),
@@ -398,11 +392,6 @@ fun SettingsScreen(
                 search = search,
             )
         }
-        if (shows(SettingsCategory.SUPPORT)) {
-            SupportSettings(
-                search = search,
-            )
-        }
         // Only for a search that found nothing. Without a query nothing has
         // been searched for, so nothing has missed — even on a page such as
         // Auris Pass, which has no searchable rows at all.
@@ -412,11 +401,6 @@ fun SettingsScreen(
         // on the page.
         if (search.foundNothing) {
             MessageState(stringResource(R.string.settings_search_empty, searchQuery))
-        }
-        // The version line is the page's colophon, not a setting: it belongs to
-        // the whole list, so it goes when the list is narrowed to a few rows.
-        if (searchQuery.isBlank() && openCategory == null) {
-            SettingsColophon()
         }
     }
 
@@ -555,43 +539,6 @@ private fun AurisPassHeader(account: Account?) {
     }
 }
 
-/** "Auris 3.0  Discord  Website": the version line under the index. */
-@Composable
-private fun SettingsColophon() {
-    // Asked here rather than by the screen, so the package manager is only
-    // consulted on the page that shows the answer.
-    val context = LocalContext.current
-    val version = remember(context) {
-        runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "1.0"
-    }
-    Text(
-        text = buildAnnotatedString {
-            append("Auris $version  ")
-            val linkStyles = TextLinkStyles(
-                style = SpanStyle(
-                    color = MaterialTheme.colorScheme.primary,
-                    textDecoration = TextDecoration.Underline,
-                ),
-            )
-            withLink(LinkAnnotation.Url("https://discord.gg/8VnWqcuzqg", linkStyles)) {
-                append("Discord")
-            }
-            append("  ")
-            withLink(LinkAnnotation.Url("https://auris.shehriyar.ink", linkStyles)) {
-                append("Website")
-            }
-            append("\n~YouTube Music & Listen Together Backend")
-        },
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 24.dp, bottom = 8.dp),
-    )
-}
 
 
 /**
@@ -713,14 +660,6 @@ internal fun AccountCard(
 
 // ---- Building blocks --------------------------------------------------------
 
-internal const val COMMUNITY_DISCORD_URL = "https://discord.gg/8VnWqcuzqg"
-internal const val COMMUNITY_REDDIT_URL = "https://reddit.com/r/BitChordNext"
-
-internal fun openCommunityLink(context: Context, url: String) {
-    runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-    }
-}
 
 internal val GroupShape = RoundedCornerShape(14.dp)
 internal val GROUP_INSET = 16.dp
@@ -873,7 +812,6 @@ private val SettingsCategory.icon: ImageVector
         SettingsCategory.DATA -> Icons.Rounded.BarChart
         SettingsCategory.LANGUAGE -> Icons.Rounded.Language
         SettingsCategory.ADVANCED -> Icons.Rounded.Tune
-        SettingsCategory.SUPPORT -> Icons.Rounded.Favorite
     }
 
 /**

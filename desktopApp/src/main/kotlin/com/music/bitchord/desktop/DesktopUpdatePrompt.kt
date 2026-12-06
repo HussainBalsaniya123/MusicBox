@@ -19,7 +19,7 @@ import androidx.compose.runtime.setValue
 @Composable
 internal fun DesktopUpdatePrompt() {
     var availableUpdate by remember { mutableStateOf<DesktopUpdateChecker.UpdateInfo?>(null) }
-    LaunchedEffect(Unit) { availableUpdate = DesktopUpdateChecker.check() }
+    LaunchedEffect(Unit) { availableUpdate = null }
     availableUpdate?.let { update ->
         AlertDialog(
             onDismissRequest = { availableUpdate = null },

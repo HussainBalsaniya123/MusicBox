@@ -254,7 +254,7 @@ private fun PassBody(name: () -> String, since: Int) {
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "AURIS",
+                text = "MUSICBOX",
                 color = Color.White.copy(alpha = 0.86f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Black,

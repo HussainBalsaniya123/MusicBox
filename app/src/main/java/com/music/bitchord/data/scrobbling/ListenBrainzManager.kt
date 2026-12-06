@@ -117,7 +117,7 @@ object ListenBrainzManager {
                 .orEmpty()
         return "\"track_metadata\":{\"artist_name\":\"${escapeJson(artist)}\"," +
             "\"track_name\":\"${escapeJson(track)}\",$releasePart\"additional_info\":{" +
-            "$durationPart$extra\"submission_client\":\"Auris\"}}"
+            "$durationPart$extra\"submission_client\":\"MusicBox\"}}"
     }
 
     private suspend fun post(

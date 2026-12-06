@@ -20,28 +20,25 @@ at once.
 
 | Category | Identifier prefix | What is in it |
 |---|---|---|
-| Account & social | `account` | Sign-in, integrations, Listen Together, community links |
+| Account & social | `account` | Sign-in, integrations, Listen Together |
 | Audio quality | `audio` | Sources, streaming ceilings, output precision, DSP |
 | Playback | `playback` | How a track plays and what follows it |
 | Downloads | `downloads` | What is kept offline, and how it is fetched |
 | Now Playing | `now_playing` | The player itself: artwork, lyrics, colours, badges |
 | Home & library | `home_library` | What Home and Library show and in what order |
 | Podcasts | `podcasts` | Whether podcasts are part of the app at all |
-| Appearance | `appearance` | Theme, shell, type, glass and motion |
+| Appearance | `appearance` | Theme, theme style, shell, type, glass and motion |
 | Performance | `performance` | Frame rate and the high-performance mode |
 | Storage | `storage` | Caches, local files, non-music filtering |
 | Your data | `data` | Replay, genres, export and import |
 | Language | `language` | The app's language |
 | Advanced | `advanced` | Diagnostics |
-| Support | `support` | Donation rails |
 
 ## Every setting
 
 ### Account & social
 - [x] `account.integrations` — Account & integrations
 - [x] `account.listen_together` — Listen Together
-- [x] `account.community_discord` — Discord (community link)
-- [x] `account.community_reddit` — Reddit (community link)
 
 ### Audio quality
 - [x] `audio.source` — Sources
@@ -115,6 +112,7 @@ at once.
 
 ### Appearance
 - [x] `appearance.theme` — Theme
+- [x] `appearance.theme_style` — Theme style (Dark, Sonara, Vice, Doom, Winter, Space)
 - [x] `appearance.app_ui` — App UI
 - [x] `appearance.fonts` — Fonts
 - [x] `appearance.script_fonts` — Script fonts
@@ -149,9 +147,6 @@ at once.
 
 ### Advanced
 - [x] `advanced.nerd_stats` — Show nerd stats
-
-### Support
-- [x] `support.donate` — Support / donations
 
 ## What changed
 

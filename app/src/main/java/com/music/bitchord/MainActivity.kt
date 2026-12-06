@@ -204,6 +204,9 @@ import com.music.bitchord.ui.components.SingSheet
 import com.music.bitchord.ui.components.cancelArtworkFlight
 import com.music.bitchord.data.settings.LibrarySort
 import com.music.bitchord.data.settings.ThemeMode
+import com.music.bitchord.data.settings.AppSkin
+import com.music.bitchord.ui.theme.drawSkinSky
+import com.music.bitchord.ui.components.LaunchScreenOverlay
 import com.music.bitchord.ui.components.AccountMenu
 import com.music.bitchord.ui.components.SpotifyImportAlert
 import com.music.bitchord.ui.screens.AccountAndScrobblingScreen
@@ -507,6 +510,7 @@ class MainActivity : AppCompatActivity() {
         MusicLink.consume(intent)
         setContent {
             val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
+            val skin by AppSettings.appSkin.collectAsStateWithLifecycle()
             val highPerformance by AppSettings.highPerformanceMode.collectAsStateWithLifecycle()
             val liquidGlassEnabled by AppSettings.liquidGlass.collectAsStateWithLifecycle()
             val liquidGlassIntensity by AppSettings.liquidGlassIntensity.collectAsStateWithLifecycle()
@@ -542,12 +546,12 @@ class MainActivity : AppCompatActivity() {
             // [com.music.bitchord.ui.theme.HideStatusBar]. The activity's
             // window is never touched, so nothing outside the player re-lays
             // out when the bar comes and goes.
-            val darkTheme = when (theme) {
+            val darkTheme = skin != AppSkin.DARK || when (theme) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
-            BitChordTheme(darkTheme = darkTheme) {
+            BitChordTheme(darkTheme = darkTheme, skin = skin) {
                 // The glass surfaces sample this layer, and a layer records only
                 // what is drawn into it — which, for BitChord, is a page that
                 // paints no background of its own. Everywhere a page is not
@@ -558,9 +562,10 @@ class MainActivity : AppCompatActivity() {
                 // the floor the pages have always been drawn against, so it is
                 // laid down here too and the recording is opaque like the screen.
                 val windowBackground = MaterialTheme.colorScheme.background
-                val paintBackdrop: ContentDrawScope.() -> Unit = remember(windowBackground) {
+                val paintBackdrop: ContentDrawScope.() -> Unit = remember(windowBackground, skin) {
                     {
                         drawRect(windowBackground)
+                        drawSkinSky(skin)
                         drawContent()
                     }
                 }
@@ -680,6 +685,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 }
             }
+            LaunchScreenOverlay(show = savedInstanceState == null)
         }
     }
 

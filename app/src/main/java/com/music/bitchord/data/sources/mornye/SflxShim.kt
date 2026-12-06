@@ -923,7 +923,7 @@ internal object SflxShim {
             // instead of quietly succeeding at nothing: an extension whose only
             // route to audio is a file it writes will say so, and be told so.
             globalThis.__sflx_no_files = function (what) {
-                var error = new Error(what + ' is not available: Auris streams from a URL instead of writing files');
+                var error = new Error(what + ' is not available: MusicBox streams from a URL instead of writing files');
                 error.code = 'host_unsupported';
                 throw error;
             };
