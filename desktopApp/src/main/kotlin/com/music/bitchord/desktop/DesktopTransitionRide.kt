@@ -18,7 +18,13 @@ internal object DesktopTransitionRide {
     ) {
         when (plan.transitionStyle) {
             TransitionStyle.DJ_FILTER -> when (plan.filterVariant) {
-                FilterTransitionVariant.BASS_HANDOFF -> fallbackBassHandoff(plan, progress, outgoing, incoming)
+                FilterTransitionVariant.BASS_HANDOFF,
+                FilterTransitionVariant.HARD_BASS_SWAP,
+                -> fallbackBassHandoff(plan, progress, outgoing, incoming)
+                FilterTransitionVariant.FULL_RANGE -> {
+                    outgoing.open()
+                    incoming.open()
+                }
                 FilterTransitionVariant.SWEEP,
                 FilterTransitionVariant.ECHO_RIDE,
                 -> filterSweep(plan, progress, outgoing, incoming)
@@ -88,7 +94,9 @@ internal object DesktopTransitionRide {
                 styledOut = if (p <= swap) 1f else fall((p - swap) / (1f - swap))
             }
             TransitionStyle.DJ_FILTER -> when (plan.filterVariant) {
-                FilterTransitionVariant.BASS_HANDOFF -> {
+                FilterTransitionVariant.BASS_HANDOFF,
+                FilterTransitionVariant.HARD_BASS_SWAP,
+                -> {
                     val swap = filterSwapAt(plan).toFloat()
                     styledOut = if (p <= swap) 1f else fall((p - swap) / (1f - swap))
                     styledIn = rise(p / swap)
@@ -97,6 +105,10 @@ internal object DesktopTransitionRide {
                 FilterTransitionVariant.ECHO_RIDE -> {
                     styledOut = if (plan.echoSeconds > 0.0) 1f else fall(p.pow(ECHO_RIDE_FALL_SHAPE))
                     styledIn = rise(p.pow(ECHO_RIDE_RISE_SHAPE))
+                }
+                FilterTransitionVariant.FULL_RANGE -> {
+                    styledOut = fall(p)
+                    styledIn = rise(p)
                 }
                 FilterTransitionVariant.SWEEP -> {
                     styledOut = fall(p.pow(FILTER_FALL_SHAPE))
@@ -279,7 +291,10 @@ internal object DesktopTransitionRide {
     private fun filterSwapAt(plan: TransitionPlan): Double = onBar(
         plan,
         when (plan.filterVariant) {
-            FilterTransitionVariant.SWEEP -> FILTER_BASS_SWAP_AT
+            FilterTransitionVariant.FULL_RANGE,
+            FilterTransitionVariant.SWEEP,
+            FilterTransitionVariant.HARD_BASS_SWAP,
+            -> FILTER_BASS_SWAP_AT
             FilterTransitionVariant.BASS_HANDOFF -> 0.43
             FilterTransitionVariant.ECHO_RIDE -> 0.58
         },
